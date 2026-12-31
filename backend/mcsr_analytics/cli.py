@@ -12,6 +12,7 @@ from mcsr_analytics.config import (
     resolve_config_path,
 )
 from mcsr_analytics.db import get_schema_version, init_db, list_tables
+from mcsr_analytics.services.sync import sync_categories
 
 
 def _status_mark(ok: bool) -> str:
@@ -86,6 +87,67 @@ def cmd_check_config(config_path: Path | None, skip_db_init: bool) -> int:
     return 0
 
 
+def cmd_sync(
+    config_path: Path | None, category_ids: list[str] | None, full_rescan: bool
+) -> int:
+    cfg_file = resolve_config_path(config_path)
+    try:
+        cfg = load_config(cfg_file)
+    except (OSError, ValueError) as exc:
+        print(f"[ERROR] Failed to load config ({cfg_file}): {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        summary = sync_categories(
+            cfg,
+            category_ids=category_ids or None,
+            full_rescan=full_rescan,
+        )
+    except KeyError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+    gr = summary["global_records"]
+    print(
+        f"Sync completed in {summary['elapsed_sec']:.2f}s "
+        f"(full_rescan={summary['full_rescan']})"
+    )
+    gr_err = f", errors={gr['error_files']:,}" if gr.get("error_files") else ""
+    print(
+        f"Global records: {gr['total_files']:,} files "
+        f"(parsed={gr['parsed_files']:,}, cached={gr['skipped_files']:,}{gr_err}, "
+        f"{gr['elapsed_sec']:.2f}s)"
+    )
+    print()
+
+    for c in summary["categories"]:
+        act = c["activity"]
+        rr = c["run_reach"]
+        st = rr["stage_counts"]
+        lg = c["logs"]
+        hm = c["hermes"]
+        lg_err = f", errors={lg['error_files']}" if lg.get("error_files") else ""
+        hm_err = f", errors={hm['error_files']}" if hm.get("error_files") else ""
+        print(f"[{c['label']}] ({c['category_id']}) - {c['elapsed_sec']:.2f}s")
+        print(
+            f"  Files    : logs={lg['total_files']} (parsed={lg['parsed_files']}, "
+            f"cached={lg['skipped_files']}{lg_err}), hermes={hm['total_files']} "
+            f"(parsed={hm['parsed_files']}, cached={hm['skipped_files']}{hm_err})"
+        )
+        print(
+            f"  Activity : resets={act['total_resets']:,}, played={act['total_played']:,}, "
+            f"active_days={act['active_days']}, hermes_comp={act['hermes_complemented']:,}, "
+            f"archive_pbs={act['pb_count']}"
+        )
+        print(
+            f"  Reach    : worlds={rr['total_worlds']:,}, tracked_runs={rr['runs_count']:,}, "
+            f"nether={st['nether_in']:,}, bastion={st['bastion_in']:,}, fort={st['fort_in']:,}, "
+            f"rod={st['first_rod']:,}, blind={st['blind']:,}, sh={st['sh_in']:,}, "
+            f"end={st['end_in']:,}, clear={st['clear']:,}, run_pbs={rr['pb_count']}"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcsr-analytics",
@@ -109,6 +171,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip initializing the SQLite cache database",
     )
 
+    p_sync = sub.add_parser(
+        "sync",
+        help="Incrementally sync logs, Hermes, SpeedRunIGT records, and PBs into SQLite",
+    )
+    p_sync.add_argument(
+        "--category",
+        dest="categories",
+        action="append",
+        default=None,
+        help="Sync only the specified category id (repeatable)",
+    )
+    p_sync.add_argument(
+        "--full",
+        action="store_true",
+        help="Force full rescan instead of incremental cache",
+    )
+
     return parser
 
 
@@ -118,6 +197,8 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "check-config":
         raise SystemExit(cmd_check_config(args.config, args.no_init_db))
+    if args.command == "sync":
+        raise SystemExit(cmd_sync(args.config, args.categories, args.full))
 
     parser.print_help()
 
