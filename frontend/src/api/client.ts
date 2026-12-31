@@ -1,0 +1,107 @@
+import type {
+  ActivityReport,
+  Category,
+  CategoryInput,
+  CategoryPaths,
+  Granularity,
+  SyncResponse,
+} from "./types";
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { detail?: unknown };
+      if (typeof body.detail === "string") {
+        detail = body.detail;
+      } else if (body.detail) {
+        detail = JSON.stringify(body.detail);
+      }
+    } catch {
+      // ignore non-json error response
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as T;
+}
+
+export function fetchCategories(): Promise<Category[]> {
+  return requestJson<Category[]>("/api/categories");
+}
+
+export function validateCategoryPaths(
+  instanceDir: string,
+  pbArchiveDir: string | null
+): Promise<CategoryPaths> {
+  return requestJson<CategoryPaths>("/api/categories/validate-path", {
+    method: "POST",
+    body: JSON.stringify({
+      instance_dir: instanceDir,
+      pb_archive_dir: pbArchiveDir,
+    }),
+  });
+}
+
+export function createCategory(payload: CategoryInput): Promise<Category> {
+  return requestJson<Category>("/api/categories", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateCategory(
+  categoryId: string,
+  payload: CategoryInput
+): Promise<Category> {
+  return requestJson<Category>(`/api/categories/${encodeURIComponent(categoryId)}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteCategory(categoryId: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    `/api/categories/${encodeURIComponent(categoryId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function triggerSync(
+  categoryIds?: string[] | null,
+  fullRescan = false
+): Promise<SyncResponse> {
+  return requestJson<SyncResponse>("/api/sync", {
+    method: "POST",
+    body: JSON.stringify({
+      category_ids: categoryIds ?? null,
+      full_rescan: fullRescan,
+    }),
+  });
+}
+
+export function fetchActivity(
+  categoryId: string,
+  params: {
+    granularity?: Granularity;
+    startDate?: string;
+    endDate?: string;
+  } = {}
+): Promise<ActivityReport> {
+  const qs = new URLSearchParams();
+  if (params.granularity) qs.set("granularity", params.granularity);
+  if (params.startDate) qs.set("start_date", params.startDate);
+  if (params.endDate) qs.set("end_date", params.endDate);
+  const query = qs.toString();
+  const suffix = query ? `?${query}` : "";
+  return requestJson<ActivityReport>(
+    `/api/categories/${encodeURIComponent(categoryId)}/activity${suffix}`
+  );
+}
