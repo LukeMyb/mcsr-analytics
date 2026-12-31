@@ -1,0 +1,53 @@
+# MCSR Analytics 設定テンプレート
+# このファイルを config.toml にコピーして環境に合わせて編集してください。
+# カテゴリーは Web UI の「カテゴリー管理」からも手動で追加・編集・削除できます。
+
+[app]
+host = "127.0.0.1"
+port = 8000
+player_name = "YourMinecraftName"
+global_records_dir = "C:/Users/YourUser/speedrunigt/records"
+db_path = "data/cache.db"
+
+[[categories]]
+id = "rsg"
+label = "RSG"
+color = "#3b82f6"
+instance_dir = "C:/Users/YourUser/AppData/Local/MCSRLauncher/launcher/instances/rsg/.minecraft"
+pb_archive_dir = "C:/Minecraft/rta_archives/archives/rsg"
+world_prefix = "Random Speedrun"
+uses_seedqueue = true
+run_type = "random_seed"
+mc_version = "1.16.1"
+hardcore_filter = "exclude"            # "exclude" | "only" | "any"
+records_filter_mode = "log_matched_with_legacy"  # "log_matched" | "log_matched_with_legacy" | "prefix_only"
+legacy_before_date = "2026-07-03"      # log_matched_with_legacy 時のみ使用
+keep_overworld_runs = false
+
+[[categories]]
+id = "fsg"
+label = "FSG"
+color = "#10b981"
+instance_dir = "C:/Users/YourUser/AppData/Local/MCSRLauncher/launcher/instances/fsg/.minecraft"
+pb_archive_dir = "C:/Minecraft/rta_archives/archives/fsg"
+world_prefix = "Set Speedrun"
+uses_seedqueue = false
+run_type = "set_seed"
+mc_version = "1.16.1"
+hardcore_filter = "exclude"
+records_filter_mode = "prefix_only"
+keep_overworld_runs = true
+
+[[categories]]
+id = "hhh"
+label = "HHH"
+color = "#f43f5e"
+instance_dir = "C:/Users/YourUser/AppData/Local/MCSRLauncher/launcher/instances/hhh/.minecraft"
+pb_archive_dir = "C:/Minecraft/rta_archives/archives/hhh"
+world_prefix = "Random Speedrun"
+uses_seedqueue = true
+run_type = "random_seed"
+mc_version = "1.16.1"
+hardcore_filter = "only"
+records_filter_mode = "log_matched"
+keep_overworld_runs = false
