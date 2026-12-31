@@ -1,4 +1,14 @@
 import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  FolderCog,
+  FolderSearch,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   createCategory,
   deleteCategory,
@@ -16,11 +26,11 @@ import type {
 } from "../api/types";
 
 interface CategoryModalProps {
-  open: boolean;
-  categories: Category[];
-  onClose: () => void;
-  onChanged: (nextSelectedId?: string) => Promise<void>;
-  onNotify: (msg: string, isError?: boolean) => void;
+  readonly open: boolean;
+  readonly categories: readonly Category[];
+  readonly onClose: () => void;
+  readonly onChanged: (nextSelectedId?: string) => Promise<void>;
+  readonly onNotify: (msg: string, isError?: boolean) => void;
 }
 
 const EMPTY_FORM: CategoryInput = {
@@ -57,6 +67,10 @@ function toInput(cat: Category): CategoryInput {
   };
 }
 
+const INPUT_CLS =
+  "w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none";
+const LABEL_CLS = "mb-1 block text-[11px] font-medium text-slate-400";
+
 export function CategoryModal({
   open,
   categories,
@@ -86,6 +100,15 @@ export function CategoryModal({
     }
   }, [open, categories]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, saving, onClose]);
+
   if (!open) return null;
 
   const isNew = editingId === null;
@@ -106,7 +129,7 @@ export function CategoryModal({
 
   const handleCheckPaths = async () => {
     if (!form.instance_dir.trim()) {
-      setErrorMsg("instance_dir を入力してください。");
+      setErrorMsg("インスタンスディレクトリ (.minecraft) を入力してください。");
       return;
     }
     setValidating(true);
@@ -124,7 +147,7 @@ export function CategoryModal({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setErrorMsg(null);
@@ -171,7 +194,7 @@ export function CategoryModal({
     const target = categories.find((c) => c.id === editingId);
     const ok = window.confirm(
       `カテゴリ「${target?.label ?? editingId}」を削除しますか？\n` +
-        "（config.toml から削除され、SQLiteキャッシュも整理されます。元のログやアーカイブファイルは一切削除されません）"
+        "（config.toml と SQLite キャッシュから削除されます。元のログやアーカイブは削除されません）"
     );
     if (!ok) return;
 
@@ -190,7 +213,7 @@ export function CategoryModal({
 
   return (
     <div
-      className="modal-backdrop"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-xs sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="カテゴリ管理"
@@ -198,135 +221,170 @@ export function CategoryModal({
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="modal-card">
-        <div className="modal-header">
-          <h2>⚙️ カテゴリ管理（config.toml 連動）</h2>
-          <button type="button" onClick={onClose} disabled={saving}>
-            ✕ 閉じる
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0d1117] shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <FolderCog className="h-4 w-4 text-violet-400" />
+            <h2 className="text-sm font-semibold text-slate-100">
+              カテゴリ管理（config.toml 連動）
+            </h2>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            aria-label="閉じる"
+            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="modal-layout">
-          <aside className="cat-list-panel">
+        {/* Body */}
+        <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 md:grid-cols-[240px_1fr] md:p-5">
+          {/* 左リスト */}
+          <aside className="flex flex-col gap-2 border-b border-slate-800 pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-4">
             <button
               type="button"
-              className="primary"
-              onClick={startNew}
               disabled={saving}
+              onClick={startNew}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
             >
-              ＋ 新規カテゴリを追加
+              <Plus className="h-3.5 w-3.5" />
+              新規カテゴリを追加
             </button>
 
-            {categories.map((cat) => (
-              <div
-                key={cat.id}
-                className={`cat-list-item ${editingId === cat.id ? "selected" : ""}`}
-                onClick={() => selectExisting(cat)}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span className="cat-dot" style={{ background: cat.color }} />
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: "0.88rem" }}>
-                      {cat.label}
+            <div className="mt-1 space-y-1.5">
+              {categories.map((cat) => {
+                const selected = editingId === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => selectExisting(cat)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition ${
+                      selected
+                        ? "border-violet-500/60 bg-violet-500/10"
+                        : "border-slate-800 bg-[#161b22] hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: cat.color }}
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-slate-100">
+                          {cat.label}
+                        </div>
+                        <div className="truncate text-[10px] text-slate-400">
+                          {cat.id}
+                        </div>
+                      </div>
                     </div>
-                    <div style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
-                      {cat.id}
-                    </div>
-                  </div>
-                </div>
-                <span
-                  className={`badge ${
-                    cat.paths.logs_dir.exists ? "badge-ok" : "badge-warn"
-                  }`}
-                >
-                  {cat.paths.logs_dir.exists ? "OK" : "確認"}
-                </span>
-              </div>
-            ))}
+                    {cat.paths.logs_dir.exists ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    ) : (
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </aside>
 
-          <form onSubmit={handleSubmit}>
-            <div style={{ marginBottom: 10, fontWeight: 700 }}>
-              {isNew ? "新規カテゴリ作成" : `カテゴリ編集: ${editingId}`}
+          {/* 右フォーム */}
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-slate-200">
+                {isNew ? "新規カテゴリ作成" : `カテゴリ編集: ${editingId}`}
+              </h3>
+              <span className="text-[11px] text-slate-500">
+                変更は config.toml に即保存されます
+              </span>
             </div>
 
             {errorMsg && (
-              <div
-                style={{
-                  marginBottom: 12,
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  background: "rgba(239, 68, 68, 0.16)",
-                  border: "1px solid var(--danger)",
-                  color: "#fca5a5",
-                  fontSize: "0.82rem",
-                }}
-              >
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                 {errorMsg}
               </div>
             )}
 
-            <div className="form-grid">
-              <div className="form-field">
-                <label htmlFor="cat-id">ID（英小文字・数字・-_）</label>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="cat-id" className={LABEL_CLS}>
+                  ID（英小文字・数字・-_）
+                </label>
                 <input
                   id="cat-id"
                   type="text"
                   required
-                  placeholder="例: rsg, fsg, hhh, afh"
+                  placeholder="rsg / fsg / hhh / afh"
                   value={form.id}
                   onChange={(e) => setForm({ ...form, id: e.target.value })}
+                  className={INPUT_CLS}
                 />
               </div>
 
-              <div className="form-field">
-                <label htmlFor="cat-label">表示名</label>
+              <div>
+                <label htmlFor="cat-label" className={LABEL_CLS}>
+                  表示名
+                </label>
                 <input
                   id="cat-label"
                   type="text"
                   required
-                  placeholder="例: RSG"
+                  placeholder="RSG"
                   value={form.label}
                   onChange={(e) => setForm({ ...form, label: e.target.value })}
+                  className={INPUT_CLS}
                 />
               </div>
 
-              <div className="form-field full">
-                <label htmlFor="cat-inst">
+              <div className="sm:col-span-2">
+                <label htmlFor="cat-inst" className={LABEL_CLS}>
                   Minecraft インスタンスディレクトリ (.minecraft)
                 </label>
-                <div style={{ display: "flex", gap: 8 }}>
+                <div className="flex gap-2">
                   <input
                     id="cat-inst"
                     type="text"
                     required
-                    style={{ flex: 1 }}
                     placeholder="C:/Users/.../instances/rsg/.minecraft"
                     value={form.instance_dir}
                     onChange={(e) =>
                       setForm({ ...form, instance_dir: e.target.value })
                     }
+                    className={INPUT_CLS}
                   />
                   <button
                     type="button"
-                    onClick={handleCheckPaths}
                     disabled={validating || saving}
+                    onClick={handleCheckPaths}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-sky-200 disabled:opacity-50"
                   >
+                    <FolderSearch className="h-3.5 w-3.5" />
                     {validating ? "確認中..." : "パス確認"}
                   </button>
                 </div>
+
                 {pathCheck && (
-                  <div className="path-check-box">
+                  <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
                     <span
-                      className={`badge ${
-                        pathCheck.instance_dir.exists ? "badge-ok" : "badge-err"
+                      className={`rounded px-2 py-0.5 ring-1 ${
+                        pathCheck.instance_dir.exists
+                          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                          : "bg-rose-500/15 text-rose-300 ring-rose-500/30"
                       }`}
                     >
                       instance: {pathCheck.instance_dir.exists ? "OK" : "なし"}
                     </span>
                     <span
-                      className={`badge ${
-                        pathCheck.logs_dir.exists ? "badge-ok" : "badge-err"
+                      className={`rounded px-2 py-0.5 ring-1 ${
+                        pathCheck.logs_dir.exists
+                          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                          : "bg-rose-500/15 text-rose-300 ring-rose-500/30"
                       }`}
                     >
                       logs:{" "}
@@ -335,15 +393,19 @@ export function CategoryModal({
                         : "なし"}
                     </span>
                     <span
-                      className={`badge ${
-                        pathCheck.saves_dir.exists ? "badge-ok" : "badge-muted"
+                      className={`rounded px-2 py-0.5 ring-1 ${
+                        pathCheck.saves_dir.exists
+                          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                          : "bg-slate-800 text-slate-400 ring-slate-700"
                       }`}
                     >
                       saves: {pathCheck.saves_dir.exists ? "OK" : "なし"}
                     </span>
                     <span
-                      className={`badge ${
-                        pathCheck.hermes_dir.exists ? "badge-ok" : "badge-muted"
+                      className={`rounded px-2 py-0.5 ring-1 ${
+                        pathCheck.hermes_dir.exists
+                          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                          : "bg-slate-800 text-slate-400 ring-slate-700"
                       }`}
                     >
                       hermes:{" "}
@@ -353,8 +415,10 @@ export function CategoryModal({
                     </span>
                     {pathCheck.pb_archive_dir.path && (
                       <span
-                        className={`badge ${
-                          pathCheck.pb_archive_dir.exists ? "badge-ok" : "badge-warn"
+                        className={`rounded px-2 py-0.5 ring-1 ${
+                          pathCheck.pb_archive_dir.exists
+                            ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                            : "bg-amber-500/15 text-amber-300 ring-amber-500/30"
                         }`}
                       >
                         PBアーカイブ:{" "}
@@ -365,8 +429,10 @@ export function CategoryModal({
                 )}
               </div>
 
-              <div className="form-field full">
-                <label htmlFor="cat-pb">PB アーカイブディレクトリ（任意）</label>
+              <div className="sm:col-span-2">
+                <label htmlFor="cat-pb" className={LABEL_CLS}>
+                  PB アーカイブディレクトリ（任意）
+                </label>
                 <input
                   id="cat-pb"
                   type="text"
@@ -375,11 +441,14 @@ export function CategoryModal({
                   onChange={(e) =>
                     setForm({ ...form, pb_archive_dir: e.target.value || null })
                   }
+                  className={INPUT_CLS}
                 />
               </div>
 
-              <div className="form-field">
-                <label htmlFor="cat-prefix">ワールド名プレフィックス</label>
+              <div>
+                <label htmlFor="cat-prefix" className={LABEL_CLS}>
+                  ワールド名プレフィックス
+                </label>
                 <input
                   id="cat-prefix"
                   type="text"
@@ -388,36 +457,42 @@ export function CategoryModal({
                   onChange={(e) =>
                     setForm({ ...form, world_prefix: e.target.value })
                   }
+                  className={INPUT_CLS}
                 />
               </div>
 
-              <div className="form-field">
-                <label htmlFor="cat-color">テーマカラー</label>
-                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <div>
+                <label htmlFor="cat-color" className={LABEL_CLS}>
+                  テーマカラー
+                </label>
+                <div className="flex items-center gap-2">
                   <input
                     id="cat-color"
                     type="color"
                     value={form.color}
                     onChange={(e) => setForm({ ...form, color: e.target.value })}
-                    style={{ width: 44, height: 34, padding: 2 }}
+                    className="h-8 w-10 cursor-pointer rounded border border-slate-700 bg-slate-900 p-0.5"
                   />
                   <input
                     type="text"
                     value={form.color}
                     onChange={(e) => setForm({ ...form, color: e.target.value })}
-                    style={{ flex: 1 }}
+                    className={INPUT_CLS}
                   />
                 </div>
               </div>
 
-              <div className="form-field">
-                <label htmlFor="cat-runtype">Run Type</label>
+              <div>
+                <label htmlFor="cat-runtype" className={LABEL_CLS}>
+                  Run Type
+                </label>
                 <select
                   id="cat-runtype"
                   value={form.run_type}
                   onChange={(e) =>
                     setForm({ ...form, run_type: e.target.value as RunType })
                   }
+                  className={INPUT_CLS}
                 >
                   <option value="random_seed">random_seed (RSG系)</option>
                   <option value="set_seed">set_seed (FSG/SSG系)</option>
@@ -425,8 +500,10 @@ export function CategoryModal({
                 </select>
               </div>
 
-              <div className="form-field">
-                <label htmlFor="cat-mcver">MC バージョン（空欄で全対象）</label>
+              <div>
+                <label htmlFor="cat-mcver" className={LABEL_CLS}>
+                  MC バージョン（空欄で全対象）
+                </label>
                 <input
                   id="cat-mcver"
                   type="text"
@@ -435,11 +512,14 @@ export function CategoryModal({
                   onChange={(e) =>
                     setForm({ ...form, mc_version: e.target.value || null })
                   }
+                  className={INPUT_CLS}
                 />
               </div>
 
-              <div className="form-field">
-                <label htmlFor="cat-hc">ハードコア判定</label>
+              <div>
+                <label htmlFor="cat-hc" className={LABEL_CLS}>
+                  ハードコア判定
+                </label>
                 <select
                   id="cat-hc"
                   value={form.hardcore_filter}
@@ -449,6 +529,7 @@ export function CategoryModal({
                       hardcore_filter: e.target.value as HardcoreFilter,
                     })
                   }
+                  className={INPUT_CLS}
                 >
                   <option value="exclude">通常のみ（ハードコア除外）</option>
                   <option value="only">ハードコアのみ（HHH等）</option>
@@ -456,8 +537,10 @@ export function CategoryModal({
                 </select>
               </div>
 
-              <div className="form-field">
-                <label htmlFor="cat-rec">SpeedRunIGT レコード照合</label>
+              <div>
+                <label htmlFor="cat-rec" className={LABEL_CLS}>
+                  SpeedRunIGT レコード照合
+                </label>
                 <select
                   id="cat-rec"
                   value={form.records_filter_mode}
@@ -467,6 +550,7 @@ export function CategoryModal({
                       records_filter_mode: e.target.value as RecordsFilterMode,
                     })
                   }
+                  className={INPUT_CLS}
                 >
                   <option value="log_matched">ログ照合（混入防止・推奨）</option>
                   <option value="log_matched_with_legacy">
@@ -477,8 +561,10 @@ export function CategoryModal({
               </div>
 
               {form.records_filter_mode === "log_matched_with_legacy" && (
-                <div className="form-field">
-                  <label htmlFor="cat-legacy">履歴境界日 (YYYY-MM-DD)</label>
+                <div>
+                  <label htmlFor="cat-legacy" className={LABEL_CLS}>
+                    履歴境界日 (YYYY-MM-DD)
+                  </label>
                   <input
                     id="cat-legacy"
                     type="date"
@@ -490,22 +576,24 @@ export function CategoryModal({
                         legacy_before_date: e.target.value || null,
                       })
                     }
+                    className={INPUT_CLS}
                   />
                 </div>
               )}
 
-              <div className="form-field full" style={{ flexDirection: "row", gap: 18 }}>
-                <label className="toggle-label">
+              <div className="flex flex-wrap gap-4 pt-1 sm:col-span-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
                   <input
                     type="checkbox"
                     checked={form.uses_seedqueue}
                     onChange={(e) =>
                       setForm({ ...form, uses_seedqueue: e.target.checked })
                     }
+                    className="h-3.5 w-3.5 accent-emerald-500"
                   />
                   SeedQueue 使用
                 </label>
-                <label className="toggle-label">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
                   <input
                     type="checkbox"
                     checked={form.keep_overworld_runs}
@@ -515,35 +603,43 @@ export function CategoryModal({
                         keep_overworld_runs: e.target.checked,
                       })
                     }
+                    className="h-3.5 w-3.5 accent-emerald-500"
                   />
                   Overworld ランも Run Reach に保持（FSG向け）
                 </label>
               </div>
             </div>
 
-            <div className="form-actions">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
               <div>
                 {!isNew && (
                   <button
                     type="button"
-                    className="danger"
-                    onClick={handleDelete}
                     disabled={saving}
+                    onClick={handleDelete}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
                   >
-                    🗑 削除
+                    <Trash2 className="h-3.5 w-3.5" />
+                    削除
                   </button>
                 )}
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <label className="toggle-label">
+
+              <div className="flex items-center gap-3">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
                   <input
                     type="checkbox"
                     checked={syncAfterSave}
                     onChange={(e) => setSyncAfterSave(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-emerald-500"
                   />
                   保存後に同期
                 </label>
-                <button type="submit" className="primary" disabled={saving}>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                >
                   {saving ? "処理中..." : isNew ? "追加する" : "変更を保存"}
                 </button>
               </div>

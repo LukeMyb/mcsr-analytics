@@ -1,46 +1,48 @@
 import { useCallback, useEffect, useState } from "react";
+import { X } from "lucide-react";
 import { fetchCategories, triggerSync } from "./api/client";
-import type { Category } from "./api/types";
+import type { Category, Granularity } from "./api/types";
 import { ActivityView } from "./components/ActivityView";
 import { CategoryModal } from "./components/CategoryModal";
+import { GlobalFilters } from "./components/GlobalFilters";
 import { Header, type ActiveTab } from "./components/Header";
+import { SettingsDrawer } from "./components/SettingsDrawer";
 
-const THEME_STORAGE_KEY = "mcsr-analytics-theme";
-const CAT_STORAGE_KEY = "mcsr-analytics-category";
+const CAT_STORAGE_KEY = "mcsr-analytics.category";
+const TAB_STORAGE_KEY = "mcsr-analytics.tab";
 
 export function App() {
-  const [theme, setTheme] = useState<"dark" | "light">(() => {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    return saved === "light" ? "light" : "dark";
-  });
   const [categories, setCategories] = useState<Category[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(
     () => localStorage.getItem(CAT_STORAGE_KEY)
   );
-  const [activeTab, setActiveTab] = useState<ActiveTab>("activity");
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    const saved = localStorage.getItem(TAB_STORAGE_KEY);
+    return saved === "run_reach" ? "run_reach" : "activity";
+  });
+
+  // Global filter state
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [granularity, setGranularity] = useState<Granularity>("daily");
+  const [showPbMarkers, setShowPbMarkers] = useState(true);
+  const [showMovingAvg, setShowMovingAvg] = useState(true);
+  const [showDataZoom, setShowDataZoom] = useState(true);
+
+  const [currentPbLabel, setCurrentPbLabel] = useState<string | null>(null);
   const [loadingCats, setLoadingCats] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [autoRefreshMin, setAutoRefreshMin] = useState(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
-  const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [banner, setBanner] = useState<{ msg: string; isError: boolean } | null>(
     null
   );
 
   const notify = useCallback((msg: string, isError = false) => {
-    setToast({ msg, isError });
+    setBanner({ msg, isError });
   }, []);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 4000);
-    return () => window.clearTimeout(t);
-  }, [toast]);
-
-  useEffect(() => {
-    document.body.classList.toggle("light", theme === "light");
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
-  }, [theme]);
 
   const loadCategories = useCallback(
     async (preferId?: string) => {
@@ -76,33 +78,41 @@ export function App() {
     if (selectedCategoryId) {
       localStorage.setItem(CAT_STORAGE_KEY, selectedCategoryId);
     }
+    setCurrentPbLabel(null);
   }, [selectedCategoryId]);
 
-  const handleSync = useCallback(async () => {
-    if (syncing) return;
-    setSyncing(true);
-    try {
-      const res = await triggerSync(null, false);
-      await loadCategories();
-      setRefreshNonce((n) => n + 1);
-      notify(`同期完了 (${res.elapsed_sec.toFixed(2)}秒)`);
-    } catch (err) {
-      notify(
-        err instanceof Error ? `同期失敗: ${err.message}` : "同期に失敗しました",
-        true
-      );
-    } finally {
-      setSyncing(false);
-    }
-  }, [syncing, loadCategories, notify]);
+  useEffect(() => {
+    localStorage.setItem(TAB_STORAGE_KEY, activeTab);
+  }, [activeTab]);
 
-  // Optional in-tab polling when user enables auto-refresh
+  const handleSync = useCallback(
+    async (fullRescan = false) => {
+      if (syncing) return;
+      setSyncing(true);
+      try {
+        const res = await triggerSync(null, fullRescan);
+        await loadCategories();
+        setRefreshNonce((n) => n + 1);
+        notify(
+          `${fullRescan ? "フル再スキャン" : "増分同期"}が完了しました（${res.elapsed_sec.toFixed(2)}秒）`
+        );
+      } catch (err) {
+        notify(
+          err instanceof Error ? `同期失敗: ${err.message}` : "同期に失敗しました",
+          true
+        );
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [syncing, loadCategories, notify]
+  );
+
   useEffect(() => {
     if (autoRefreshMin <= 0) return;
-    const ms = autoRefreshMin * 60 * 1000;
     const id = window.setInterval(() => {
-      void handleSync();
-    }, ms);
+      void handleSync(false);
+    }, autoRefreshMin * 60 * 1000);
     return () => window.clearInterval(id);
   }, [autoRefreshMin, handleSync]);
 
@@ -110,55 +120,104 @@ export function App() {
     categories.find((c) => c.id === selectedCategoryId) ?? null;
 
   return (
-    <div className="app-shell">
+    <div className="min-h-screen bg-[#0d1117] text-slate-100">
       <Header
         categories={categories}
         selectedCategoryId={selectedCategoryId}
+        currentPbLabel={currentPbLabel}
         activeTab={activeTab}
         syncing={syncing}
         autoRefreshMin={autoRefreshMin}
-        theme={theme}
         onSelectCategory={setSelectedCategoryId}
         onSelectTab={setActiveTab}
-        onSync={() => void handleSync()}
-        onChangeAutoRefresh={setAutoRefreshMin}
-        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        onSync={() => void handleSync(false)}
         onOpenCategoryModal={() => setModalOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {loadingCats ? (
-        <div className="panel">
-          <div className="empty-state">読み込み中...</div>
-        </div>
-      ) : !selectedCategory ? (
-        <div className="panel">
-          <div className="empty-state">
-            <p>カテゴリが登録されていません。</p>
+      <main className="mx-auto max-w-7xl space-y-4 px-3 py-4 sm:px-4 sm:py-5">
+        {banner && (
+          <div
+            className={`flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2 text-xs ${
+              banner.isError
+                ? "border-rose-500/40 bg-rose-500/10 text-rose-200"
+                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+            }`}
+          >
+            <span>{banner.msg}</span>
             <button
               type="button"
-              className="primary"
-              onClick={() => setModalOpen(true)}
+              aria-label="通知を閉じる"
+              onClick={() => setBanner(null)}
+              className="rounded p-0.5 text-current opacity-70 hover:opacity-100"
             >
-              ＋ 最初のカテゴリを追加
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
-        </div>
-      ) : activeTab === "activity" ? (
-        <ActivityView category={selectedCategory} refreshNonce={refreshNonce} />
-      ) : (
-        <div className="panel">
-          <div className="empty-state">
-            <h2>Run Reach — {selectedCategory.label}</h2>
-            <p>
-              Phase 5 で実装予定です（現在の同期済みワールド数:{" "}
-              <strong>
+        )}
+
+        {selectedCategory && (
+          <GlobalFilters
+            from={fromDate}
+            to={toDate}
+            onChangeRange={(f, t) => {
+              setFromDate(f);
+              setToDate(t);
+            }}
+            showGranularity={activeTab === "activity"}
+            granularity={granularity}
+            onChangeGranularity={setGranularity}
+            showPbMarkers={showPbMarkers}
+            onTogglePbMarkers={() => setShowPbMarkers((v) => !v)}
+            showMovingAvg={showMovingAvg}
+            onToggleMovingAvg={() => setShowMovingAvg((v) => !v)}
+          />
+        )}
+
+        {loadingCats ? (
+          <div className="rounded-xl border border-slate-800 bg-[#161b22] p-12 text-center text-sm text-slate-400">
+            読み込み中...
+          </div>
+        ) : !selectedCategory ? (
+          <div className="rounded-xl border border-slate-800 bg-[#161b22] p-12 text-center">
+            <p className="mb-3 text-sm text-slate-400">
+              カテゴリが登録されていません。
+            </p>
+            <button
+              type="button"
+              onClick={() => setModalOpen(true)}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500"
+            >
+              最初のカテゴリを追加
+            </button>
+          </div>
+        ) : activeTab === "activity" ? (
+          <ActivityView
+            category={selectedCategory}
+            from={fromDate}
+            to={toDate}
+            granularity={granularity}
+            showPbMarkers={showPbMarkers}
+            showMovingAvg={showMovingAvg}
+            showDataZoom={showDataZoom}
+            refreshNonce={refreshNonce}
+            onCurrentPbResolved={setCurrentPbLabel}
+          />
+        ) : (
+          <div className="rounded-xl border border-slate-800 bg-[#161b22] p-12 text-center">
+            <h2 className="text-sm font-semibold text-slate-200">
+              Run Reach — {selectedCategory.label}
+            </h2>
+            <p className="mt-2 text-xs text-slate-400">
+              Phase 5 で実装予定です（同期済みワールド数:{" "}
+              <span className="font-semibold text-slate-200 tabular-nums">
                 {selectedCategory.sync_state.total_worlds.toLocaleString("ja-JP")}
-              </strong>
+              </span>
               ）。
             </p>
           </div>
-        </div>
-      )}
+        )}
+      </main>
 
       <CategoryModal
         open={modalOpen}
@@ -171,9 +230,19 @@ export function App() {
         onNotify={notify}
       />
 
-      {toast && (
-        <div className={`toast ${toast.isError ? "error" : ""}`}>{toast.msg}</div>
-      )}
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        autoRefreshMin={autoRefreshMin}
+        onChangeAutoRefresh={setAutoRefreshMin}
+        showDataZoom={showDataZoom}
+        onToggleDataZoom={() => setShowDataZoom((v) => !v)}
+        syncing={syncing}
+        onFullRescan={() => {
+          setSettingsOpen(false);
+          void handleSync(true);
+        }}
+      />
     </div>
   );
 }
