@@ -6,6 +6,9 @@ import argparse
 import sys
 from pathlib import Path
 
+import uvicorn
+
+from mcsr_analytics.api import create_app
 from mcsr_analytics.config import (
     inspect_category_paths,
     load_config,
@@ -148,6 +151,33 @@ def cmd_sync(
     return 0
 
 
+def cmd_serve(
+    config_path: Path | None,
+    host: str | None,
+    port: int | None,
+    sync_on_start: bool,
+) -> int:
+    cfg_file = resolve_config_path(config_path)
+    try:
+        cfg = load_config(cfg_file)
+    except (OSError, ValueError) as exc:
+        print(f"[ERROR] Failed to load config ({cfg_file}): {exc}", file=sys.stderr)
+        return 1
+
+    init_db(Path(cfg.app.db_path))
+    if sync_on_start:
+        print("Running incremental sync on startup...")
+        res = sync_categories(cfg)
+        print(f"Startup sync finished in {res['elapsed_sec']:.2f}s.")
+
+    bind_host = host or cfg.app.host
+    bind_port = port or cfg.app.port
+    app = create_app(config_path=cfg_file)
+    print(f"Starting MCSR Analytics server at http://{bind_host}:{bind_port}")
+    uvicorn.run(app, host=bind_host, port=bind_port)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcsr-analytics",
@@ -188,6 +218,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Force full rescan instead of incremental cache",
     )
 
+    p_serve = sub.add_parser(
+        "serve",
+        help="Start the local FastAPI backend (and built frontend if available)",
+    )
+    p_serve.add_argument("--host", default=None, help="Override bind host")
+    p_serve.add_argument("--port", type=int, default=None, help="Override bind port")
+    p_serve.add_argument(
+        "--sync-on-start",
+        action="store_true",
+        help="Run incremental sync before starting the server",
+    )
+
     return parser
 
 
@@ -199,6 +241,10 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(cmd_check_config(args.config, args.no_init_db))
     if args.command == "sync":
         raise SystemExit(cmd_sync(args.config, args.categories, args.full))
+    if args.command == "serve":
+        raise SystemExit(
+            cmd_serve(args.config, args.host, args.port, args.sync_on_start)
+        )
 
     parser.print_help()
 

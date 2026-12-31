@@ -1,0 +1,333 @@
+"""FastAPI backend application for MCSR Analytics."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import Any, Literal
+
+import anyio
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from mcsr_analytics import __version__
+from mcsr_analytics.config import (
+    CategoryConfig,
+    McsrConfig,
+    add_category,
+    delete_category,
+    inspect_category_paths,
+    load_config,
+    resolve_config_path,
+    save_config,
+    update_category,
+)
+from mcsr_analytics.db import get_connection, init_db, purge_category_data
+from mcsr_analytics.parsers.common import STAGE_ORDER
+from mcsr_analytics.services.activity import get_activity_report
+from mcsr_analytics.services.run_reach import get_runs_report
+from mcsr_analytics.services.sync import sync_categories
+
+PARSING_SENSITIVE_FIELDS = ("id", "instance_dir", "world_prefix", "uses_seedqueue")
+
+
+class SyncRequest(BaseModel):
+    category_ids: list[str] | None = None
+    full_rescan: bool = False
+
+
+class PathValidationRequest(BaseModel):
+    instance_dir: str
+    pb_archive_dir: str | None = None
+
+
+class CategoryResponse(CategoryConfig):
+    paths: dict[str, Any] = Field(default_factory=dict)
+    sync_state: dict[str, Any] = Field(default_factory=dict)
+
+
+def _load_sync_states(db_path: Path) -> dict[str, dict[str, Any]]:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT category_id, last_synced_at, total_worlds, max_log_wid, "
+            "atum_attempts, log_files_count, hermes_files_count, pb_count "
+            "FROM category_sync_state"
+        ).fetchall()
+    return {
+        str(r["category_id"]): {
+            "last_synced_at": r["last_synced_at"],
+            "total_worlds": int(r["total_worlds"]),
+            "max_log_wid": int(r["max_log_wid"]),
+            "atum_attempts": int(r["atum_attempts"]),
+            "log_files_count": int(r["log_files_count"]),
+            "hermes_files_count": int(r["hermes_files_count"]),
+            "pb_count": int(r["pb_count"]),
+        }
+        for r in rows
+    }
+
+
+def _enrich_category(
+    cat: CategoryConfig, sync_states: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    data = cat.model_dump()
+    data["paths"] = inspect_category_paths(cat)
+    data["sync_state"] = sync_states.get(
+        cat.id,
+        {
+            "last_synced_at": None,
+            "total_worlds": 0,
+            "max_log_wid": 0,
+            "atum_attempts": 0,
+            "log_files_count": 0,
+            "hermes_files_count": 0,
+            "pb_count": 0,
+        },
+    )
+    return data
+
+
+def create_app(
+    config_path: Path | str | None = None,
+    frontend_dist: Path | str | None = None,
+) -> FastAPI:
+    cfg_path = resolve_config_path(config_path)
+    sync_lock = threading.Lock()
+    config_lock = threading.Lock()
+
+    app = FastAPI(
+        title="MCSR Analytics API",
+        version=__version__,
+        description="Local analytics API for MCSR Activity & Run Reach",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def _get_cfg() -> McsrConfig:
+        try:
+            return load_config(cfg_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail=f"Invalid config: {exc}") from exc
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        cfg = _get_cfg()
+        return {
+            "status": "ok",
+            "version": __version__,
+            "syncing": sync_lock.locked(),
+            "categories_count": len(cfg.categories),
+        }
+
+    @app.get("/api/config")
+    def get_app_config() -> dict[str, Any]:
+        cfg = _get_cfg()
+        rec_dir = Path(cfg.app.global_records_dir) if cfg.app.global_records_dir else None
+        return {
+            "host": cfg.app.host,
+            "port": cfg.app.port,
+            "player_name": cfg.app.player_name,
+            "global_records_dir": cfg.app.global_records_dir,
+            "global_records_exists": bool(rec_dir and rec_dir.is_dir()),
+            "db_path": cfg.app.db_path,
+            "config_path": str(cfg_path.resolve()),
+        }
+
+    @app.get("/api/categories")
+    def list_categories() -> list[dict[str, Any]]:
+        cfg = _get_cfg()
+        states = _load_sync_states(Path(cfg.app.db_path))
+        return [_enrich_category(cat, states) for cat in cfg.categories]
+
+    @app.post("/api/categories/validate-path")
+    def validate_paths(req: PathValidationRequest) -> dict[str, Any]:
+        dummy = CategoryConfig(
+            id="validate-tmp",
+            label="Validate",
+            instance_dir=req.instance_dir,
+            pb_archive_dir=req.pb_archive_dir,
+        )
+        return inspect_category_paths(dummy)
+
+    @app.post("/api/categories", status_code=201)
+    def create_category_endpoint(category: CategoryConfig) -> dict[str, Any]:
+        with config_lock:
+            cfg = _get_cfg()
+            try:
+                new_cfg = add_category(cfg, category)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            save_config(new_cfg, cfg_path)
+            states = _load_sync_states(Path(new_cfg.app.db_path))
+            return _enrich_category(category, states)
+
+    @app.put("/api/categories/{category_id}")
+    def update_category_endpoint(
+        category_id: str, category: CategoryConfig
+    ) -> dict[str, Any]:
+        with config_lock:
+            cfg = _get_cfg()
+            prev = cfg.get_category(category_id)
+            if prev is None:
+                raise HTTPException(
+                    status_code=404, detail=f"Category '{category_id}' not found"
+                )
+            try:
+                new_cfg = update_category(cfg, category_id, category)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+            save_config(new_cfg, cfg_path)
+
+            # Purge cached rows if parsing-relevant settings changed so next sync is clean
+            parsing_changed = any(
+                getattr(prev, field) != getattr(category, field)
+                for field in PARSING_SENSITIVE_FIELDS
+            )
+            db_path = Path(new_cfg.app.db_path)
+            init_db(db_path)
+            if parsing_changed:
+                with get_connection(db_path) as conn:
+                    purge_category_data(conn, category_id)
+                    if category.id != category_id:
+                        purge_category_data(conn, category.id)
+
+            states = _load_sync_states(db_path)
+            return _enrich_category(category, states)
+
+    @app.delete("/api/categories/{category_id}")
+    def delete_category_endpoint(category_id: str) -> dict[str, str]:
+        with config_lock:
+            cfg = _get_cfg()
+            try:
+                new_cfg = delete_category(cfg, category_id)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+            save_config(new_cfg, cfg_path)
+            db_path = Path(new_cfg.app.db_path)
+            init_db(db_path)
+            with get_connection(db_path) as conn:
+                purge_category_data(conn, category_id)
+            return {"deleted": category_id}
+
+    @app.post("/api/sync")
+    async def trigger_sync(req: SyncRequest | None = None) -> dict[str, Any]:
+        payload = req or SyncRequest()
+        if not sync_lock.acquire(blocking=False):
+            raise HTTPException(
+                status_code=409, detail="A synchronization is already in progress"
+            )
+        try:
+            cfg = _get_cfg()
+            if payload.category_ids:
+                for cid in payload.category_ids:
+                    if cfg.get_category(cid) is None:
+                        raise HTTPException(
+                            status_code=404, detail=f"Category '{cid}' not found"
+                        )
+            return await anyio.to_thread.run_sync(
+                lambda: sync_categories(
+                    cfg,
+                    category_ids=payload.category_ids,
+                    full_rescan=payload.full_rescan,
+                )
+            )
+        finally:
+            sync_lock.release()
+
+    @app.get("/api/categories/{category_id}/activity")
+    def get_category_activity(
+        category_id: str,
+        start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+        end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+        granularity: Literal["daily", "weekly", "monthly"] = Query(default="daily"),
+    ) -> dict[str, Any]:
+        cfg = _get_cfg()
+        cat = cfg.get_category(category_id)
+        if cat is None:
+            raise HTTPException(
+                status_code=404, detail=f"Category '{category_id}' not found"
+            )
+        db_path = Path(cfg.app.db_path)
+        init_db(db_path)
+        with get_connection(db_path) as conn:
+            return get_activity_report(
+                conn,
+                cat,
+                start_date=start_date,
+                end_date=end_date,
+                granularity=granularity,
+            )
+
+    @app.get("/api/categories/{category_id}/runs")
+    def get_category_runs(
+        category_id: str,
+        min_stage: str | None = Query(default=None),
+        start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+        end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    ) -> dict[str, Any]:
+        cfg = _get_cfg()
+        cat = cfg.get_category(category_id)
+        if cat is None:
+            raise HTTPException(
+                status_code=404, detail=f"Category '{category_id}' not found"
+            )
+        if min_stage is not None and min_stage not in STAGE_ORDER:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid min_stage '{min_stage}'. Must be one of: {', '.join(STAGE_ORDER)}",
+            )
+        db_path = Path(cfg.app.db_path)
+        init_db(db_path)
+        with get_connection(db_path) as conn:
+            return get_runs_report(
+                conn,
+                cat,
+                min_stage=min_stage,
+                start_date=start_date,
+                end_date=end_date,
+            )
+
+    # Optional static frontend serving when built (Phase 6)
+    dist_dir = Path(frontend_dist) if frontend_dist else Path("frontend/dist")
+    index_html = dist_dir / "index.html"
+    if index_html.is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/", include_in_schema=False)
+        def serve_root() -> FileResponse:
+            return FileResponse(index_html)
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str) -> FileResponse:
+            candidate = (dist_dir / full_path).resolve()
+            if (
+                candidate.is_file()
+                and dist_dir.resolve() in candidate.parents
+            ):
+                return FileResponse(candidate)
+            return FileResponse(index_html)
+
+    return app

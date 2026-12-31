@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import gzip
+import json
+from datetime import datetime
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from mcsr_analytics.api import create_app
+from mcsr_analytics.config import AppSettings, CategoryConfig, McsrConfig, save_config
+
+
+def _setup_test_env(tmp_path: Path) -> tuple[Path, Path]:
+    inst = tmp_path / "instances" / "rsg" / ".minecraft"
+    (inst / "logs").mkdir(parents=True)
+    records_dir = tmp_path / "records"
+    records_dir.mkdir(parents=True)
+
+    log_text = (
+        '[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #1"\n'
+        "[10:00:05] [Server thread #1/INFO]: ApiPlayer joined the game\n"
+        "[10:02:00] [Server thread #1/INFO]: ApiPlayer has made the advancement [We Need to Go Deeper]\n"
+        '[10:05:00] [Render thread/INFO]: Creating "Random Speedrun #2"\n'
+    )
+    with gzip.open(inst / "logs" / "2026-09-01-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(log_text)
+
+    dt_ms = int(datetime.fromisoformat("2026-09-01T10:00:00").timestamp() * 1000)
+    (records_dir / "w1.json").write_text(
+        json.dumps(
+            {
+                "mc_version": "1.16.1",
+                "world_name": "Random Speedrun #1",
+                "is_hardcore": False,
+                "run_type": "random_seed",
+                "is_completed": True,
+                "final_igt": 800_000,
+                "retimed_igt": 800_000,
+                "date": dt_ms,
+                "timelines": [
+                    {"name": "enter_nether", "igt": 120_000},
+                    {"name": "enter_stronghold", "igt": 600_000},
+                    {"name": "enter_end", "igt": 700_000},
+                ],
+                "advancements": {},
+                "_padding": "x" * 2600,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg_path = tmp_path / "config.toml"
+    db_path = tmp_path / "data" / "cache.db"
+    cfg = McsrConfig(
+        app=AppSettings(
+            player_name="ApiPlayer",
+            global_records_dir=str(records_dir),
+            db_path=str(db_path),
+        ),
+        categories=[
+            CategoryConfig(
+                id="rsg",
+                label="RSG",
+                instance_dir=str(inst),
+                world_prefix="Random Speedrun",
+                uses_seedqueue=True,
+                hardcore_filter="exclude",
+                records_filter_mode="log_matched",
+            )
+        ],
+    )
+    save_config(cfg, cfg_path)
+    return cfg_path, inst
+
+
+def test_api_health_sync_and_reports(tmp_path: Path) -> None:
+    cfg_path, _inst = _setup_test_env(tmp_path)
+    client = TestClient(create_app(config_path=cfg_path, frontend_dist=tmp_path / "no-dist"))
+
+    r_health = client.get("/api/health")
+    assert r_health.status_code == 200
+    assert r_health.json()["categories_count"] == 1
+
+    r_sync = client.post("/api/sync", json={"category_ids": ["rsg"]})
+    assert r_sync.status_code == 200
+    assert r_sync.json()["categories"][0]["activity"]["total_resets"] == 2
+
+    r_act = client.get("/api/categories/rsg/activity?granularity=daily")
+    assert r_act.status_code == 200
+    act = r_act.json()
+    assert act["summary"]["total_resets"] == 2
+    assert len(act["records"]) == 1
+
+    r_act_w = client.get("/api/categories/rsg/activity?granularity=weekly")
+    assert r_act_w.status_code == 200
+    assert len(r_act_w.json()["records"]) == 1
+
+    r_runs = client.get("/api/categories/rsg/runs")
+    assert r_runs.status_code == 200
+    runs_data = r_runs.json()
+    assert runs_data["total_runs"] == 1
+    assert runs_data["runs"][0]["status"] == "clear"
+    assert runs_data["runs"][0]["is_pb"] is True
+
+    r_bad_stage = client.get("/api/categories/rsg/runs?min_stage=bogus")
+    assert r_bad_stage.status_code == 400
+
+
+def test_api_category_crud_and_path_validation(tmp_path: Path) -> None:
+    cfg_path, inst = _setup_test_env(tmp_path)
+    client = TestClient(create_app(config_path=cfg_path, frontend_dist=tmp_path / "no-dist"))
+
+    # Path validation
+    r_val = client.post(
+        "/api/categories/validate-path",
+        json={"instance_dir": str(inst), "pb_archive_dir": None},
+    )
+    assert r_val.status_code == 200
+    assert r_val.json()["logs_dir"]["exists"] is True
+
+    # Create category
+    new_cat = {
+        "id": "custom_cat",
+        "label": "Custom",
+        "color": "#a855f7",
+        "instance_dir": str(inst),
+        "world_prefix": "Random Speedrun",
+        "uses_seedqueue": True,
+        "run_type": "random_seed",
+        "mc_version": "1.16.1",
+        "hardcore_filter": "any",
+        "records_filter_mode": "log_matched",
+        "keep_overworld_runs": False,
+    }
+    r_create = client.post("/api/categories", json=new_cat)
+    assert r_create.status_code == 201
+    assert r_create.json()["id"] == "custom_cat"
+
+    # Duplicate returns 409
+    assert client.post("/api/categories", json=new_cat).status_code == 409
+
+    # Update category
+    updated_cat = {**new_cat, "label": "Custom Updated"}
+    r_upd = client.put("/api/categories/custom_cat", json=updated_cat)
+    assert r_upd.status_code == 200
+    assert r_upd.json()["label"] == "Custom Updated"
+
+    # List reflects both
+    r_list = client.get("/api/categories")
+    assert [c["id"] for c in r_list.json()] == ["rsg", "custom_cat"]
+
+    # Delete category
+    r_del = client.delete("/api/categories/custom_cat")
+    assert r_del.status_code == 200
+    assert client.delete("/api/categories/custom_cat").status_code == 404
+    assert [c["id"] for c in client.get("/api/categories").json()] == ["rsg"]
