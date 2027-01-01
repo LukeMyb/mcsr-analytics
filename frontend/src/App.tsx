@@ -8,6 +8,7 @@ import { GlobalFilters } from "./components/GlobalFilters";
 import { Header, type ActiveTab } from "./components/Header";
 import { RunReachView } from "./components/RunReachView";
 import { SettingsDrawer } from "./components/SettingsDrawer";
+import { TargetSplitsView } from "./components/TargetSplitsView";
 import { useServerSession } from "./hooks/useServerSession";
 
 const CAT_STORAGE_KEY = "mcsr-analytics.category";
@@ -21,7 +22,8 @@ export function App() {
   );
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
     const saved = localStorage.getItem(TAB_STORAGE_KEY);
-    return saved === "run_reach" ? "run_reach" : "activity";
+    if (saved === "run_reach" || saved === "target_splits") return saved;
+    return "activity";
   });
 
   // Global filter state
@@ -206,8 +208,16 @@ export function App() {
             refreshNonce={refreshNonce}
             onCurrentPbResolved={setCurrentPbLabel}
           />
-        ) : (
+        ) : activeTab === "run_reach" ? (
           <RunReachView
+            category={selectedCategory}
+            from={fromDate}
+            to={toDate}
+            refreshNonce={refreshNonce}
+            onCurrentPbResolved={setCurrentPbLabel}
+          />
+        ) : (
+          <TargetSplitsView
             category={selectedCategory}
             from={fromDate}
             to={toDate}

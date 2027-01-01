@@ -6,6 +6,8 @@ import type {
   Granularity,
   RunsReport,
   SyncResponse,
+  TargetSplitsReport,
+  TargetSplitsRequest,
 } from "./types";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -123,5 +125,18 @@ export function fetchRuns(
   const suffix = query ? `?${query}` : "";
   return requestJson<RunsReport>(
     `/api/categories/${encodeURIComponent(categoryId)}/runs${suffix}`
+  );
+}
+
+export function fetchTargetSplits(
+  categoryId: string,
+  payload: TargetSplitsRequest
+): Promise<TargetSplitsReport> {
+  return requestJson<TargetSplitsReport>(
+    `/api/categories/${encodeURIComponent(categoryId)}/target-splits`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
   );
 }

@@ -181,3 +181,82 @@ export interface RunsReport {
   pbs: RunItem[];
   runs: RunItem[];
 }
+
+export type PolicyMode = "best-real" | "sweet-98" | "sweet-95" | "bellman-opt";
+
+export interface TargetSplitsRequest {
+  target_sec?: number | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  mode?: PolicyMode;
+  end_clear_rate?: number | null;
+  end_max_sec?: number | null;
+  nether_cost_override_sec?: number | null;
+  custom_cutoffs?: Record<string, number> | null;
+}
+
+export interface TargetSplitMetrics {
+  feasible: boolean;
+  hours_per_pb: number | null;
+  efficiency_pct: number;
+  pb_prob_per_nether_pct: number;
+  expected_nethers: number | null;
+  median_nethers: number | null;
+  median_hours: number | null;
+  avg_sec_per_nether_attempt: number;
+}
+
+export interface TargetSplitRow {
+  key: string;
+  label: string;
+  short: string;
+  color: string;
+  target_sec: number;
+  delta_sec: number;
+  optimal_sec: number;
+  diff_sec: number;
+  custom_sec: number;
+}
+
+export interface TargetStageStat {
+  from_key: string;
+  to_key: string;
+  label: string;
+  count: number;
+  min_sec: number;
+  p25_sec: number;
+  median_sec: number;
+  mean_sec: number;
+  p75_sec: number;
+  p_surv: number | null;
+  fail_sec: number | null;
+}
+
+export interface TargetSplitsReport {
+  category_id: string;
+  category_label: string;
+  feasible: boolean;
+  error: string | null;
+  warnings: string[];
+  current_pb_sec: number | null;
+  target_sec: number | null;
+  sum_of_best_sec?: number;
+  mode: PolicyMode;
+  data_summary?: {
+    start_date: string | null;
+    end_date: string | null;
+    log_files_count: number;
+    active_hours: number;
+    nether_count: number;
+    nph: number;
+    empirical_nether_cost_sec: number;
+    used_nether_cost_sec: number;
+    total_runs_in_range: number;
+  };
+  optimal_metrics?: TargetSplitMetrics;
+  metrics?: TargetSplitMetrics;
+  custom_metrics?: TargetSplitMetrics | null;
+  splits: TargetSplitRow[];
+  stage_stats: TargetStageStat[];
+  export_text?: string;
+}

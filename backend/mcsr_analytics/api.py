@@ -405,9 +405,11 @@ def create_app(
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+        no_cache_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+
         @app.get("/", include_in_schema=False)
         def serve_root() -> FileResponse:
-            return FileResponse(index_html)
+            return FileResponse(index_html, headers=no_cache_headers)
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str) -> FileResponse:
@@ -417,6 +419,6 @@ def create_app(
                 and dist_dir.resolve() in candidate.parents
             ):
                 return FileResponse(candidate)
-            return FileResponse(index_html)
+            return FileResponse(index_html, headers=no_cache_headers)
 
     return app

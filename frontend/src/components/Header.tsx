@@ -5,10 +5,11 @@ import {
   FolderCog,
   RefreshCw,
   Settings,
+  Target,
 } from "lucide-react";
 import type { Category } from "../api/types";
 
-export type ActiveTab = "activity" | "run_reach";
+export type ActiveTab = "activity" | "run_reach" | "target_splits";
 
 interface HeaderProps {
   readonly categories: readonly Category[];
@@ -125,11 +126,11 @@ export function Header({
         </div>
 
         {/* 中央: 画面ナビゲーション */}
-        <nav className="order-4 grid w-full grid-cols-2 gap-1 rounded-lg bg-slate-900 p-1 ring-1 ring-slate-800 sm:inline-flex sm:w-auto sm:items-center lg:order-3">
+        <nav className="order-4 grid w-full grid-cols-3 gap-1 rounded-lg bg-slate-900 p-1 ring-1 ring-slate-800 sm:inline-flex sm:w-auto sm:items-center lg:order-3">
           <button
             type="button"
             onClick={() => onSelectTab("activity")}
-            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition sm:px-3 ${
               activeTab === "activity"
                 ? "bg-slate-800 text-slate-100 shadow-sm"
                 : "text-slate-400 hover:text-slate-200"
@@ -141,7 +142,7 @@ export function Header({
           <button
             type="button"
             onClick={() => onSelectTab("run_reach")}
-            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition sm:px-3 ${
               activeTab === "run_reach"
                 ? "bg-slate-800 text-slate-100 shadow-sm"
                 : "text-slate-400 hover:text-slate-200"
@@ -149,6 +150,18 @@ export function Header({
           >
             <BarChart3 className="h-3.5 w-3.5 shrink-0" />
             <span>ラン到達度</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectTab("target_splits")}
+            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition sm:px-3 ${
+              activeTab === "target_splits"
+                ? "bg-slate-800 text-slate-100 shadow-sm"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Target className="h-3.5 w-3.5 shrink-0" />
+            <span>目標スプリット</span>
           </button>
         </nav>
 
