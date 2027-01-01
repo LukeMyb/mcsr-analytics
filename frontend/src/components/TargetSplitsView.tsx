@@ -2,10 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { EChartsCoreOption } from "echarts";
 import {
   AlertTriangle,
+  BookOpen,
   Calculator,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
+  HelpCircle,
   Minus,
   Plus,
   RotateCcw,
@@ -85,6 +89,36 @@ function fmtHours(h: number | null | undefined): string {
   return `${h.toFixed(h >= 100 ? 0 : 1)}h`;
 }
 
+function InfoTip({ text }: { readonly text: string }) {
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+
+  return (
+    <span
+      className="inline-flex items-center align-middle"
+      onMouseEnter={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const x = Math.min(window.innerWidth - 130, Math.max(130, rect.left + rect.width / 2));
+        setPos({ x, y: rect.top });
+      }}
+      onMouseLeave={() => setPos(null)}
+    >
+      <HelpCircle
+        className="h-3.5 w-3.5 cursor-help text-slate-500 transition hover:text-sky-400"
+        aria-label={text}
+      />
+      {pos && (
+        <span
+          role="tooltip"
+          style={{ left: pos.x, top: Math.max(12, pos.y - 8) }}
+          className="pointer-events-none fixed z-50 w-60 -translate-x-1/2 -translate-y-full rounded-lg border border-slate-700 bg-[#0d1117]/95 px-2.5 py-2 text-left text-[11px] font-normal leading-relaxed whitespace-normal text-slate-200 shadow-2xl"
+        >
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export function TargetSplitsView({
   category,
   from,
@@ -106,6 +140,7 @@ export function TargetSplitsView({
   const [calculating, setCalculating] = useState(false);
   const [inputError, setInputError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   // Reset category-specific inputs when switching category
   useEffect(() => {
@@ -410,10 +445,68 @@ export function TargetSplitsView({
               目標スプリット算出条件（{category.label}）
             </h2>
           </div>
-          <span className="text-[11px] text-slate-400">
-            上部の期間フィルタと連動して直近の実力分布から動的計画法（Bellman DP）で最適解を算出します
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="hidden text-[11px] text-slate-400 md:inline">
+              各スプリットの「ここを過ぎたらリセット」基準を自動算出します
+            </span>
+            <button
+              type="button"
+              onClick={() => setGuideOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                guideOpen
+                  ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
+                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-500/50 hover:text-sky-200"
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>見方ガイド</span>
+              {guideOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
         </div>
+
+        {guideOpen && (
+          <div className="mb-3.5 rounded-lg border border-sky-500/30 bg-[#0d1117] p-3.5 text-xs leading-relaxed text-slate-300">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <div className="mb-1 font-semibold text-emerald-300">
+                  1. 一番大事な場所：「採用基準」＝リセットライン
+                </div>
+                <p className="m-0 text-[11px] text-slate-400">
+                  各スプリットに到達した時点で<strong className="text-slate-200">「採用基準」のタイムを超えていたらリセット</strong>すると、同じプレイ時間で最も早くPBが出ます。右上の「コピー」でそのままメモやタイマーに貼れます。
+                </p>
+              </div>
+              <div>
+                <div className="mb-1 font-semibold text-sky-300">
+                  2. 「採用基準」と「理論最適」の違い
+                </div>
+                <p className="m-0 text-[11px] text-slate-400">
+                  <strong className="text-slate-200">理論最適 (100%)</strong> は数学上の純粋最大効率ですが、ネザー入りコストが大きいため少し緩めに出ます。<strong className="text-slate-200">採用基準（実戦最適）</strong>は効率をほとんど落とさず疲労を減らせるよう引き締めた実戦用ラインです。
+                </p>
+              </div>
+              <div>
+                <div className="mb-1 font-semibold text-amber-300">
+                  3. 「What-if 調整」の使い方
+                </div>
+                <p className="m-0 text-[11px] text-slate-400">
+                  「この区間はもう少し早く切りたい」と思ったら、表の右端の <strong className="text-slate-200">− / +</strong> でタイムを動かして<strong className="text-slate-200">「このカスタム基準を評価」</strong>を押すと、時間効率や期待時間がどう変わるか実験できます。
+                </p>
+              </div>
+              <div>
+                <div className="mb-1 font-semibold text-violet-300">
+                  4. おすすめの使い方（期間フィルタ）
+                </div>
+                <p className="m-0 text-[11px] text-slate-400">
+                  始めたばかりの頃の遅いランが混ざると数値がブレやすいため、画面上部の期間フィルタで<strong className="text-slate-200">「直近90日」や「直近30日」</strong>に絞って、今の実力ベースで見るのがおすすめです。
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
           {/* 目標タイム */}
@@ -488,6 +581,7 @@ export function TargetSplitsView({
                   className="h-3.5 w-3.5 accent-emerald-500"
                 />
                 ゼロ前提
+                <InfoTip text="ONにすると、エンド戦（end in→clear）の分布をゼロサイクル成功時の速い完走記録のみに絞って算出します。" />
               </label>
               {zeroCycleOnly && (
                 <div className="inline-flex items-center gap-1 text-[11px] text-slate-400">
@@ -521,6 +615,7 @@ export function TargetSplitsView({
         <div className="mt-2.5 flex flex-wrap items-center gap-4 border-t border-slate-800/80 pt-2.5 text-[11px]">
           <label className="inline-flex items-center gap-1.5 text-slate-400">
             <span>エンド成功率上書き (%):</span>
+            <InfoTip text="空欄なら過去の実測クリア率を自動使用します。ゼロサイクル練習中などで想定成功率（例: 70%）を指定したいときに入力します。" />
             <input
               type="number"
               min={5}
@@ -534,6 +629,7 @@ export function TargetSplitsView({
 
           <label className="inline-flex items-center gap-1.5 text-slate-400">
             <span>ネザー生成コスト上書き (M:SS):</span>
+            <InfoTip text="ネザー1回に入るまでに掛かる平均時間（リセット連打＋OW込み）。空欄なら実測ログから自動算出します。" />
             <input
               type="text"
               placeholder={
@@ -619,7 +715,10 @@ export function TargetSplitsView({
 
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-6">
               <div className="rounded-lg border border-slate-800/80 bg-[#0d1117] p-2.5 sm:p-3">
-                <div className="text-[11px] text-slate-400">目標タイム</div>
+                <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>目標タイム</span>
+                  <InfoTip text="目指すクリアタイム（初期値は現在PB - 1秒）。SoBは各区間の過去最速を合計した理論最速タイムです。" />
+                </div>
                 <div className="mt-1 text-lg font-bold tabular-nums text-emerald-400 sm:text-xl">
                   {fmtMmss(report.target_sec)}
                 </div>
@@ -630,7 +729,10 @@ export function TargetSplitsView({
               </div>
 
               <div className="rounded-lg border border-slate-800/80 bg-[#0d1117] p-2.5 sm:p-3">
-                <div className="text-[11px] text-slate-400">期待更新時間</div>
+                <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>期待更新時間</span>
+                  <InfoTip text="このリセット基準で走り続けたとき、平均して何時間のプレイで1回目標タイムを切れるかの期待値です。" />
+                </div>
                 <div className="mt-1 text-lg font-bold tabular-nums text-slate-100 sm:text-xl">
                   {fmtHours(activeMetrics?.hours_per_pb)}
                 </div>
@@ -640,7 +742,10 @@ export function TargetSplitsView({
               </div>
 
               <div className="rounded-lg border border-slate-800/80 bg-[#0d1117] p-2.5 sm:p-3">
-                <div className="text-[11px] text-slate-400">時間効率 (対理論最適)</div>
+                <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>時間効率</span>
+                  <InfoTip text="理論最適（100%）と比べて何%のスピードで目標達成できるか。90%以上ならほぼロスなく走れています。" />
+                </div>
                 <div
                   className={`mt-1 text-lg font-bold tabular-nums sm:text-xl ${
                     (activeMetrics?.efficiency_pct ?? 0) >= 90
@@ -658,7 +763,10 @@ export function TargetSplitsView({
               </div>
 
               <div className="rounded-lg border border-slate-800/80 bg-[#0d1117] p-2.5 sm:p-3">
-                <div className="text-[11px] text-slate-400">1ネザー更新確率</div>
+                <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>1ネザー更新確率</span>
+                  <InfoTip text="ネザーに1回入れたとき、そのまま目標タイム切りで完走できる確率です。" />
+                </div>
                 <div className="mt-1 text-lg font-bold tabular-nums text-sky-400 sm:text-xl">
                   {activeMetrics
                     ? `${activeMetrics.pb_prob_per_nether_pct.toFixed(3)}%`
@@ -670,7 +778,10 @@ export function TargetSplitsView({
               </div>
 
               <div className="rounded-lg border border-slate-800/80 bg-[#0d1117] p-2.5 sm:p-3">
-                <div className="text-[11px] text-slate-400">50%更新目安</div>
+                <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>50%更新目安</span>
+                  <InfoTip text="50%の確率（中央値・ふつうの運）で目標タイムが出るまでの目安プレイ時間とネザー回数です。" />
+                </div>
                 <div className="mt-1 text-lg font-bold tabular-nums text-amber-300 sm:text-xl">
                   {fmtHours(activeMetrics?.median_hours)}
                 </div>
@@ -680,7 +791,10 @@ export function TargetSplitsView({
               </div>
 
               <div className="rounded-lg border border-slate-800/80 bg-[#0d1117] p-2.5 sm:p-3">
-                <div className="text-[11px] text-slate-400">ネザー生成コスト</div>
+                <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>ネザー生成コスト</span>
+                  <InfoTip text="リセット連打＋OWを含めてネザー1回を作るのにかかる平均時間。NPHは1時間あたりのネザー入り回数です。" />
+                </div>
                 <div className="mt-1 text-lg font-bold tabular-nums text-slate-100 sm:text-xl">
                   {fmtMmss(report.data_summary?.used_nether_cost_sec)}
                 </div>
@@ -738,11 +852,31 @@ export function TargetSplitsView({
                   <thead>
                     <tr className="border-b border-slate-800 text-[11px] text-slate-400">
                       <th className="py-1.5 pr-2 font-medium">スプリット</th>
-                      <th className="px-2 py-1.5 text-right font-medium">採用基準</th>
-                      <th className="px-2 py-1.5 text-right font-medium">区間Δ</th>
-                      <th className="px-2 py-1.5 text-right font-medium">理論最適</th>
+                      <th className="px-2 py-1.5 text-right font-medium">
+                        <span className="inline-flex items-center justify-end gap-1">
+                          採用基準
+                          <InfoTip text="この時刻を過ぎて到達したらリセットすべき実戦ラインです。" />
+                        </span>
+                      </th>
+                      <th className="px-2 py-1.5 text-right font-medium">
+                        <span className="inline-flex items-center justify-end gap-1">
+                          区間Δ
+                          <InfoTip text="1つ前のスプリットからここまでに使ってよい持ち時間です。" />
+                        </span>
+                      </th>
+                      <th className="px-2 py-1.5 text-right font-medium">
+                        <span className="inline-flex items-center justify-end gap-1">
+                          理論最適
+                          <InfoTip text="数理上の純粋な効率100%ライン（粘り強めに出ます）。" />
+                        </span>
+                      </th>
                       <th className="px-2 py-1.5 text-right font-medium">理論差</th>
-                      <th className="py-1.5 pl-2 text-right font-medium">What-if 調整</th>
+                      <th className="py-1.5 pl-2 text-right font-medium">
+                        <span className="inline-flex items-center justify-end gap-1">
+                          What-if 調整
+                          <InfoTip text="±10秒で好みの基準に動かして「評価」を押すと、効率の変化をシミュレーションできます。" />
+                        </span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70 tabular-nums">
@@ -870,12 +1004,32 @@ export function TargetSplitsView({
                     <th className="py-1.5 pr-2 font-medium">区間</th>
                     <th className="px-2 py-1.5 text-right font-medium">N</th>
                     <th className="px-2 py-1.5 text-right font-medium">最速</th>
-                    <th className="px-2 py-1.5 text-right font-medium">P25</th>
-                    <th className="px-2 py-1.5 text-right font-medium">中央値</th>
+                    <th className="px-2 py-1.5 text-right font-medium">
+                      <span className="inline-flex items-center justify-end gap-1">
+                        P25
+                        <InfoTip text="上位25%（速く通過できたとき）のタイムです。" />
+                      </span>
+                    </th>
+                    <th className="px-2 py-1.5 text-right font-medium">
+                      <span className="inline-flex items-center justify-end gap-1">
+                        中央値
+                        <InfoTip text="ちょうど真ん中（ふつうのペース）のタイムです。" />
+                      </span>
+                    </th>
                     <th className="px-2 py-1.5 text-right font-medium">平均</th>
                     <th className="px-2 py-1.5 text-right font-medium">P75</th>
-                    <th className="px-2 py-1.5 text-right font-medium">突破率</th>
-                    <th className="py-1.5 pl-2 text-right font-medium">失敗時滞在</th>
+                    <th className="px-2 py-1.5 text-right font-medium">
+                      <span className="inline-flex items-center justify-end gap-1">
+                        突破率
+                        <InfoTip text="好ペース（上位60%）で入ったランのうち次の区間まで進めた割合です。" />
+                      </span>
+                    </th>
+                    <th className="py-1.5 pl-2 text-right font-medium">
+                      <span className="inline-flex items-center justify-end gap-1">
+                        失敗時滞在
+                        <InfoTip text="次の区間に進めずリセット・死亡したとき、この区間で費やした時間の中央値です。" />
+                      </span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 tabular-nums">
