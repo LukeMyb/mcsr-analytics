@@ -2,9 +2,6 @@
 config.toml
 data/
 
-# Legacy reference scripts (not part of the repository)
-ex/
-
 # Python
 .venv/
 __pycache__/
