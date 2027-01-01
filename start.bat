@@ -23,11 +23,12 @@ if errorlevel 1 (
 )
 
 :run_server
+echo [mcsr-analytics] Close the browser tab (or this window) to stop the server.
 set "VENV_CLI=%~dp0.venv\Scripts\mcsr-analytics.exe"
 if exist "%VENV_CLI%" (
-    "%VENV_CLI%" serve --open %*
+    "%VENV_CLI%" serve --open --exit-on-close %*
 ) else (
-    uv run mcsr-analytics serve --open %*
+    uv run mcsr-analytics serve --open --exit-on-close %*
 )
 
 set "EXIT_CODE=%ERRORLEVEL%"

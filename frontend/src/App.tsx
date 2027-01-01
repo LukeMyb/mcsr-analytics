@@ -8,11 +8,13 @@ import { GlobalFilters } from "./components/GlobalFilters";
 import { Header, type ActiveTab } from "./components/Header";
 import { RunReachView } from "./components/RunReachView";
 import { SettingsDrawer } from "./components/SettingsDrawer";
+import { useServerSession } from "./hooks/useServerSession";
 
 const CAT_STORAGE_KEY = "mcsr-analytics.category";
 const TAB_STORAGE_KEY = "mcsr-analytics.tab";
 
 export function App() {
+  const { serverDisconnected } = useServerSession();
   const [categories, setCategories] = useState<Category[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(
     () => localStorage.getItem(CAT_STORAGE_KEY)
@@ -239,6 +241,35 @@ export function App() {
           void handleSync(true);
         }}
       />
+
+      {serverDisconnected && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-[#161b22] p-6 text-center shadow-2xl">
+            <h2 className="text-sm font-bold text-slate-100">
+              サーバーが停止しました
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-slate-400">
+              コンソールウィンドウが閉じられたため接続が終了しました。このブラウザタブは閉じて問題ありません。
+            </p>
+            <div className="mt-4 flex justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.close()}
+                className="rounded-lg bg-slate-800 px-3.5 py-1.5 text-xs font-semibold text-slate-200 ring-1 ring-slate-700 transition hover:bg-slate-700"
+              >
+                タブを閉じる
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500"
+              >
+                再接続を試す
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

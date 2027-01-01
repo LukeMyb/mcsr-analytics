@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 import anyio
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -30,6 +32,7 @@ from mcsr_analytics.parsers.common import STAGE_ORDER
 from mcsr_analytics.services.activity import get_activity_report
 from mcsr_analytics.services.run_reach import get_runs_report
 from mcsr_analytics.services.sync import sync_categories
+from mcsr_analytics.session import SessionTracker
 
 PARSING_SENSITIVE_FIELDS = ("id", "instance_dir", "world_prefix", "uses_seedqueue")
 
@@ -94,15 +97,26 @@ def _enrich_category(
 def create_app(
     config_path: Path | str | None = None,
     frontend_dist: Path | str | None = None,
+    session_tracker: SessionTracker | None = None,
 ) -> FastAPI:
     cfg_path = resolve_config_path(config_path)
     sync_lock = threading.Lock()
     config_lock = threading.Lock()
+    tracker = session_tracker or SessionTracker(enabled=False)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        tracker.start()
+        try:
+            yield
+        finally:
+            await tracker.stop(notify_shutdown=True)
 
     app = FastAPI(
         title="MCSR Analytics API",
         version=__version__,
         description="Local analytics API for MCSR Activity & Run Reach",
+        lifespan=lifespan,
     )
 
     app.add_middleware(
@@ -135,6 +149,36 @@ def create_app(
             "syncing": sync_lock.locked(),
             "categories_count": len(cfg.categories),
         }
+
+    @app.get("/api/session", include_in_schema=False)
+    async def session_stream(
+        client_id: str | None = Query(default=None, alias="clientId", max_length=128),
+    ) -> StreamingResponse:
+        return StreamingResponse(
+            tracker.stream_events(client_id),
+            media_type="text/event-stream; charset=utf-8",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.post("/api/session/pong", status_code=204, include_in_schema=False)
+    def session_pong(
+        client_id: str | None = Query(default=None, alias="clientId", max_length=128),
+    ) -> Response:
+        if client_id:
+            tracker.record_pong(client_id.strip())
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/session/close", status_code=204, include_in_schema=False)
+    def session_close(
+        client_id: str | None = Query(default=None, alias="clientId", max_length=128),
+    ) -> Response:
+        if client_id:
+            tracker.record_close(client_id.strip())
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/config")
     def get_app_config() -> dict[str, Any]:

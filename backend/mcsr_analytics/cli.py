@@ -21,6 +21,7 @@ from mcsr_analytics.config import (
 )
 from mcsr_analytics.db import get_schema_version, init_db, list_tables
 from mcsr_analytics.services.sync import sync_categories
+from mcsr_analytics.session import SessionTracker
 
 
 def _status_mark(ok: bool) -> str:
@@ -179,6 +180,8 @@ def cmd_serve(
     port: int | None,
     sync_on_start: bool,
     open_browser: bool,
+    exit_on_close: bool,
+    exit_grace_sec: float,
 ) -> int:
     cfg_file = resolve_config_path(config_path)
     try:
@@ -205,15 +208,35 @@ def cmd_serve(
         res = sync_categories(cfg)
         print(f"Startup sync finished in {res['elapsed_sec']:.2f}s.")
 
-    app = create_app(config_path=cfg_file)
+    server_ref: list[uvicorn.Server] = []
+
+    def _on_all_tabs_closed() -> None:
+        print("[mcsr-analytics] All browser tabs closed. Stopping server...")
+        if server_ref:
+            server_ref[0].should_exit = True
+
+    tracker = SessionTracker(
+        enabled=exit_on_close,
+        exit_grace_sec=exit_grace_sec,
+        on_all_closed=_on_all_tabs_closed,
+    )
+    app = create_app(config_path=cfg_file, session_tracker=tracker)
+    uv_config = uvicorn.Config(app, host=bind_host, port=bind_port)
+    server = uvicorn.Server(uv_config)
+    server_ref.append(server)
+
     print(f"Starting MCSR Analytics server at {url}")
+    if exit_on_close:
+        print(
+            "[mcsr-analytics] Auto-exit enabled: server will stop after all browser tabs close."
+        )
     if open_browser:
         threading.Thread(
             target=_open_browser_when_ready,
             args=(url,),
             daemon=True,
         ).start()
-    uvicorn.run(app, host=bind_host, port=bind_port)
+    server.run()
     return 0
 
 
@@ -274,6 +297,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Open the app in the default browser once ready (or reuse running instance)",
     )
+    p_serve.add_argument(
+        "--exit-on-close",
+        action="store_true",
+        help="Automatically stop the server after all browser tabs close",
+    )
+    p_serve.add_argument(
+        "--exit-grace-sec",
+        type=float,
+        default=2.5,
+        help="Grace period in seconds before exiting after the last tab closes (default: 2.5)",
+    )
 
     return parser
 
@@ -294,6 +328,8 @@ def main(argv: list[str] | None = None) -> None:
                 args.port,
                 args.sync_on_start,
                 args.open_browser,
+                args.exit_on_close,
+                args.exit_grace_sec,
             )
         )
 
