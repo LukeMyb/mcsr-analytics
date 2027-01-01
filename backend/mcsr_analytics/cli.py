@@ -185,6 +185,7 @@ def cmd_serve(
     host: str | None,
     port: int | None,
     sync_on_start: bool,
+    bg_sync: bool,
     open_browser: bool,
     exit_on_close: bool,
     exit_grace_sec: float,
@@ -226,7 +227,11 @@ def cmd_serve(
         exit_grace_sec=exit_grace_sec,
         on_all_closed=_on_all_tabs_closed,
     )
-    app = create_app(config_path=cfg_file, session_tracker=tracker)
+    app = create_app(
+        config_path=cfg_file,
+        session_tracker=tracker,
+        bg_sync_on_start=bg_sync and not sync_on_start,
+    )
     uv_config = uvicorn.Config(app, host=bind_host, port=bind_port)
     server = uvicorn.Server(uv_config)
     server_ref.append(server)
@@ -381,7 +386,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument(
         "--sync-on-start",
         action="store_true",
-        help="Run incremental sync before starting the server",
+        help="Run blocking incremental sync before starting the server",
+    )
+    p_serve.add_argument(
+        "--bg-sync",
+        action="store_true",
+        help="Run non-blocking incremental sync in the background right after startup",
     )
     p_serve.add_argument(
         "--open",
@@ -452,6 +462,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.host,
                 args.port,
                 args.sync_on_start,
+                args.bg_sync,
                 args.open_browser,
                 args.exit_on_close,
                 args.exit_grace_sec,

@@ -4,6 +4,7 @@ import type {
   CategoryInput,
   CategoryPaths,
   Granularity,
+  HealthResponse,
   PbMilestone,
   RunsReport,
   SyncResponse,
@@ -35,6 +36,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(detail);
   }
   return (await res.json()) as T;
+}
+
+export function fetchHealth(): Promise<HealthResponse> {
+  return requestJson<HealthResponse>("/api/health");
 }
 
 export function fetchCategories(): Promise<Category[]> {

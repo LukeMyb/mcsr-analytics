@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { X } from "lucide-react";
-import { fetchCategories, fetchCategoryPbs, triggerSync } from "./api/client";
+import {
+  fetchCategories,
+  fetchCategoryPbs,
+  fetchHealth,
+  triggerSync,
+} from "./api/client";
 import type {
   ActiveRangeFilter,
   Category,
@@ -58,6 +63,7 @@ export function App() {
   const [currentPbLabel, setCurrentPbLabel] = useState<string | null>(null);
   const [loadingCats, setLoadingCats] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [bgSyncing, setBgSyncing] = useState(false);
   const [autoRefreshMin, setAutoRefreshMin] = useState(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
@@ -100,6 +106,64 @@ export function App() {
     void loadCategories();
   }, [loadCategories]);
 
+  // Detect startup background sync (--bg-sync) and refresh views when it finishes
+  useEffect(() => {
+    let cancelled = false;
+    let pollId: number | null = null;
+
+    const finishBgSync = (elapsed: number | null, errMsg: string | null) => {
+      if (cancelled) return;
+      setBgSyncing(false);
+      void loadCategories();
+      setRefreshNonce((n) => n + 1);
+      if (errMsg) {
+        notify(`起動時の自動同期に失敗しました: ${errMsg}`, true);
+      } else if (elapsed !== null) {
+        notify(`起動時の自動同期が完了しました（${elapsed.toFixed(2)}秒）`);
+      } else {
+        notify("起動時の自動同期が完了しました");
+      }
+    };
+
+    const startPolling = (initialSeq: number) => {
+      setBgSyncing(true);
+      pollId = window.setInterval(() => {
+        fetchHealth()
+          .then((h) => {
+            if (cancelled) return;
+            if (!h.syncing || h.sync_seq > initialSeq) {
+              if (pollId !== null) {
+                window.clearInterval(pollId);
+                pollId = null;
+              }
+              finishBgSync(h.last_sync_elapsed_sec, h.last_sync_error);
+            }
+          })
+          .catch(() => {
+            // ignore transient poll errors (e.g. server shutting down)
+          });
+      }, 600);
+    };
+
+    fetchHealth()
+      .then((h) => {
+        if (cancelled) return;
+        if (h.syncing) {
+          startPolling(h.sync_seq);
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+
+    return () => {
+      cancelled = true;
+      if (pollId !== null) {
+        window.clearInterval(pollId);
+      }
+    };
+  }, [loadCategories, notify]);
+
   useEffect(() => {
     if (selectedCategoryId) {
       localStorage.setItem(CAT_STORAGE_KEY, selectedCategoryId);
@@ -138,9 +202,11 @@ export function App() {
     localStorage.setItem(TAB_STORAGE_KEY, activeTab);
   }, [activeTab]);
 
+  const isSyncing = syncing || bgSyncing;
+
   const handleSync = useCallback(
     async (fullRescan = false) => {
-      if (syncing) return;
+      if (isSyncing) return;
       setSyncing(true);
       try {
         const res = await triggerSync(null, fullRescan);
@@ -158,7 +224,7 @@ export function App() {
         setSyncing(false);
       }
     },
-    [syncing, loadCategories, notify]
+    [isSyncing, loadCategories, notify]
   );
 
   useEffect(() => {
@@ -218,7 +284,7 @@ export function App() {
         selectedCategoryId={selectedCategoryId}
         currentPbLabel={currentPbLabel}
         activeTab={activeTab}
-        syncing={syncing}
+        syncing={isSyncing}
         autoRefreshMin={autoRefreshMin}
         onSelectCategory={setSelectedCategoryId}
         onSelectTab={setActiveTab}
@@ -343,7 +409,7 @@ export function App() {
         onChangeAutoRefresh={setAutoRefreshMin}
         showDataZoom={showDataZoom}
         onToggleDataZoom={() => setShowDataZoom((v) => !v)}
-        syncing={syncing}
+        syncing={isSyncing}
         onFullRescan={() => {
           setSettingsOpen(false);
           void handleSync(true);

@@ -32,7 +32,10 @@ from mcsr_analytics.parsers.common import STAGE_ORDER, fmt_mmss
 from mcsr_analytics.services.activity import get_activity_report
 from mcsr_analytics.services.run_reach import get_runs_report
 from mcsr_analytics.services.sync import sync_categories
-from mcsr_analytics.services.target_splits import PolicyMode, calculate_target_splits
+from mcsr_analytics.services.target_splits import (
+    PolicyMode,
+    get_or_calculate_target_splits,
+)
 from mcsr_analytics.session import SessionTracker
 
 PARSING_SENSITIVE_FIELDS = ("id", "instance_dir", "world_prefix", "uses_seedqueue")
@@ -113,15 +116,38 @@ def create_app(
     config_path: Path | str | None = None,
     frontend_dist: Path | str | None = None,
     session_tracker: SessionTracker | None = None,
+    bg_sync_on_start: bool = False,
 ) -> FastAPI:
     cfg_path = resolve_config_path(config_path)
     sync_lock = threading.Lock()
     config_lock = threading.Lock()
+    sync_meta: dict[str, Any] = {
+        "seq": 0,
+        "last_elapsed_sec": None,
+        "last_error": None,
+    }
     tracker = session_tracker or SessionTracker(enabled=False)
+
+    def _run_bg_startup_sync() -> None:
+        if not sync_lock.acquire(blocking=False):
+            return
+        try:
+            cfg = load_config(cfg_path)
+            res = sync_categories(cfg, category_ids=None, full_rescan=False)
+            sync_meta["last_elapsed_sec"] = res["elapsed_sec"]
+            sync_meta["last_error"] = None
+            sync_meta["seq"] = int(sync_meta["seq"]) + 1
+        except (OSError, ValueError, KeyError) as exc:
+            sync_meta["last_error"] = str(exc)
+            sync_meta["seq"] = int(sync_meta["seq"]) + 1
+        finally:
+            sync_lock.release()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         tracker.start()
+        if bg_sync_on_start:
+            threading.Thread(target=_run_bg_startup_sync, daemon=True).start()
         try:
             yield
         finally:
@@ -162,6 +188,9 @@ def create_app(
             "status": "ok",
             "version": __version__,
             "syncing": sync_lock.locked(),
+            "sync_seq": sync_meta["seq"],
+            "last_sync_elapsed_sec": sync_meta["last_elapsed_sec"],
+            "last_sync_error": sync_meta["last_error"],
             "categories_count": len(cfg.categories),
         }
 
@@ -304,13 +333,17 @@ def create_app(
                         raise HTTPException(
                             status_code=404, detail=f"Category '{cid}' not found"
                         )
-            return await anyio.to_thread.run_sync(
+            res = await anyio.to_thread.run_sync(
                 lambda: sync_categories(
                     cfg,
                     category_ids=payload.category_ids,
                     full_rescan=payload.full_rescan,
                 )
             )
+            sync_meta["last_elapsed_sec"] = res["elapsed_sec"]
+            sync_meta["last_error"] = None
+            sync_meta["seq"] = int(sync_meta["seq"]) + 1
+            return res
         finally:
             sync_lock.release()
 
@@ -451,7 +484,7 @@ def create_app(
         db_path = Path(cfg.app.db_path)
         init_db(db_path)
         with get_connection(db_path) as conn:
-            return calculate_target_splits(
+            return get_or_calculate_target_splits(
                 conn,
                 cat,
                 target_sec=payload.target_sec,

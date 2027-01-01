@@ -113,6 +113,16 @@ export interface ActivityReport {
   pbs: ActivityPbRecord[];
 }
 
+export interface HealthResponse {
+  status: string;
+  version: string;
+  syncing: boolean;
+  sync_seq: number;
+  last_sync_elapsed_sec: number | null;
+  last_sync_error: string | null;
+  categories_count: number;
+}
+
 export interface SyncCategoryResult {
   category_id: string;
   label: string;

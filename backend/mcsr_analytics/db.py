@@ -165,6 +165,14 @@ CREATE TABLE IF NOT EXISTS category_runs (
 
 CREATE INDEX IF NOT EXISTS idx_category_runs_cat_furthest
     ON category_runs (category_id, furthest);
+
+CREATE TABLE IF NOT EXISTS target_splits_cache (
+    category_id TEXT NOT NULL,
+    cache_key   TEXT NOT NULL,
+    synced_at   TEXT,
+    result_json TEXT NOT NULL,
+    PRIMARY KEY (category_id, cache_key)
+);
 """
 
 CATEGORY_SCOPED_TABLES = (
@@ -178,6 +186,7 @@ CATEGORY_SCOPED_TABLES = (
     "category_daily_activity",
     "category_pbs",
     "category_runs",
+    "target_splits_cache",
 )
 
 

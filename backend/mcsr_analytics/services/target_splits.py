@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
@@ -161,6 +162,9 @@ def solve_bellman_optimal(
                 if ev >= 0.0:
                     v_curr[t] = ev
                     mx = t
+                else:
+                    # ev is monotonically non-increasing in t; remaining t are all < 0
+                    break
             cuts[st.from_key] = mx
             v_next = v_curr
 
@@ -175,7 +179,7 @@ def solve_bellman_optimal(
     while eval_lam(hi)[0] > 0.0 and hi < 1.0:
         hi *= 2.0
 
-    for _ in range(42):
+    for _ in range(32):
         mid = (lo + hi) / 2.0
         if eval_lam(mid)[0] > 0.0:
             lo = mid
@@ -186,6 +190,36 @@ def solve_bellman_optimal(
     return opt_cuts
 
 
+def _propagate_stage(
+    st: DPStage,
+    lim: int,
+    target: int,
+    p_next: list[float],
+    t_next: list[float],
+) -> tuple[list[float], list[float]]:
+    weights = st.dist_weights
+    p_curr = [0.0] * (target + 1)
+    t_curr = [0.0] * (target + 1)
+    p_s = st.p_surv
+    fail_add = (1.0 - p_s) * st.fail_t
+    max_t = min(target, lim)
+    for t in range(max_t + 1):
+        rem = target - t
+        rem_pos = max(1, rem)
+        ep = 0.0
+        et = 0.0
+        for d, w in weights:
+            if d <= rem:
+                nt = t + d
+                ep += w * p_next[nt]
+                et += w * (d + t_next[nt])
+            else:
+                et += w * min(rem_pos, d)
+        p_curr[t] = p_s * ep
+        t_curr[t] = p_s * et + fail_add
+    return p_curr, t_curr
+
+
 def evaluate_policy(
     stages: list[DPStage],
     ow_vals: list[int],
@@ -194,34 +228,13 @@ def evaluate_policy(
     policy: dict[str, int],
 ) -> tuple[float, float, float]:
     """Return (pb_prob_per_nether, avg_sec_per_nether_attempt, hours_per_pb)."""
-    k_count = len(stages)
     p_next = [1.0] * (target + 1)
     t_next = [0.0] * (target + 1)
 
-    for k in range(k_count - 1, -1, -1):
+    for k in range(len(stages) - 1, -1, -1):
         st = stages[k]
         lim = policy.get(st.from_key, target)
-        weights = st.dist_weights
-        p_curr = [0.0] * (target + 1)
-        t_curr = [0.0] * (target + 1)
-        p_s = st.p_surv
-        fail_add = (1.0 - p_s) * st.fail_t
-        max_t = min(target, lim)
-        for t in range(max_t + 1):
-            rem = target - t
-            rem_pos = max(1, rem)
-            ep = 0.0
-            et = 0.0
-            for d, w in weights:
-                if d <= rem:
-                    nt = t + d
-                    ep += w * p_next[nt]
-                    et += w * (d + t_next[nt])
-                else:
-                    et += w * min(rem_pos, d)
-            p_curr[t] = p_s * ep
-            t_curr[t] = p_s * et + fail_add
-        p_next, t_next = p_curr, t_curr
+        p_next, t_next = _propagate_stage(st, lim, target, p_next, t_next)
 
     inv_ow = 1.0 / len(ow_vals)
     ep_n = sum(p_next[t] for t in ow_vals if t <= target) * inv_ow
@@ -240,30 +253,60 @@ def build_sweet_spot_policy(
     single_split_eff: float = 0.98,
     keep_late_optimal: bool = True,
 ) -> tuple[dict[str, int], float]:
-    _, _, opt_hrs = evaluate_policy(
-        stages, ow_vals, avg_sec_to_get_nether, target, opt_cuts
-    )
+    k_count = len(stages)
+    # Precompute suffix (P, T) tables for opt_cuts once so stage-k checks skip k+1..K-1
+    p_suffix: list[list[float]] = [[]] * (k_count + 1)
+    t_suffix: list[list[float]] = [[]] * (k_count + 1)
+    p_suffix[k_count] = [1.0] * (target + 1)
+    t_suffix[k_count] = [0.0] * (target + 1)
+    for k in range(k_count - 1, -1, -1):
+        st = stages[k]
+        p_suffix[k], t_suffix[k] = _propagate_stage(
+            st, opt_cuts[st.from_key], target, p_suffix[k + 1], t_suffix[k + 1]
+        )
+
+    ow_counts = Counter(t for t in ow_vals if t <= target)
+    inv_ow = 1.0 / len(ow_vals)
+    ow_weights = [(t, c * inv_ow) for t, c in ow_counts.items()]
+
+    ep_opt = sum(w * p_suffix[0][t] for t, w in ow_weights)
+    et_opt = avg_sec_to_get_nether + sum(w * t_suffix[0][t] for t, w in ow_weights)
+    opt_hrs = (et_opt / ep_opt) / 3600.0 if ep_opt > 0 else float("inf")
     if not math.isfinite(opt_hrs):
         return dict(opt_cuts), opt_hrs
 
+    def eval_single_change(stage_idx: int, new_lim: int) -> float:
+        p_vec, t_vec = _propagate_stage(
+            stages[stage_idx],
+            new_lim,
+            target,
+            p_suffix[stage_idx + 1],
+            t_suffix[stage_idx + 1],
+        )
+        for j in range(stage_idx - 1, -1, -1):
+            st_j = stages[j]
+            p_vec, t_vec = _propagate_stage(
+                st_j, opt_cuts[st_j.from_key], target, p_vec, t_vec
+            )
+        ep = sum(w * p_vec[t] for t, w in ow_weights)
+        if ep <= 0:
+            return float("inf")
+        et = avg_sec_to_get_nether + sum(w * t_vec[t] for t, w in ow_weights)
+        return (et / ep) / 3600.0
+
     pol: dict[str, int] = {}
     late_keys = {"end_in"}
-    for st in stages:
+    for idx, st in enumerate(stages):
         key = st.from_key
         opt_t = opt_cuts[key]
         if opt_t <= 0 or (keep_late_optimal and key in late_keys):
             pol[key] = opt_t
             continue
-        # Binary search for tightest cutoff maintaining single-split efficiency >= threshold
         lo, hi = 1, opt_t
         best = opt_t
         while lo <= hi:
             mid = (lo + hi) // 2
-            test = dict(opt_cuts)
-            test[key] = mid
-            _, _, h = evaluate_policy(
-                stages, ow_vals, avg_sec_to_get_nether, target, test
-            )
+            h = eval_single_change(idx, mid)
             if math.isfinite(h) and (opt_hrs / h) >= single_split_eff:
                 best = mid
                 hi = mid - 1
@@ -711,3 +754,104 @@ def calculate_target_splits(
         "stage_stats": stage_stats,
         "export_text": "\n".join(export_lines) + "\n",
     }
+
+
+def _build_cache_key(params: dict[str, Any]) -> str:
+    raw = json.dumps(params, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _get_category_synced_at(conn: sqlite3.Connection, category_id: str) -> str:
+    row = conn.execute(
+        "SELECT last_synced_at FROM category_sync_state WHERE category_id = ?",
+        (category_id,),
+    ).fetchone()
+    return str(row["last_synced_at"] or "") if row else ""
+
+
+def get_or_calculate_target_splits(
+    conn: sqlite3.Connection,
+    category: CategoryConfig,
+    *,
+    target_sec: int | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    recent_runs: int | None = None,
+    min_world_num: int | None = None,
+    max_world_num: int | None = None,
+    mode: PolicyMode = "best-real",
+    end_clear_rate: float | None = None,
+    end_max_sec: int | None = None,
+    nether_cost_override_sec: float | None = None,
+    custom_cutoffs: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Return SQLite-cached target splits if fresh for current sync, else compute & store."""
+    synced_at = _get_category_synced_at(conn, category.id)
+    cache_key = _build_cache_key(
+        {
+            "target_sec": target_sec,
+            "start_date": start_date,
+            "end_date": end_date,
+            "recent_runs": recent_runs,
+            "min_world_num": min_world_num,
+            "max_world_num": max_world_num,
+            "mode": mode,
+            "end_clear_rate": end_clear_rate,
+            "end_max_sec": end_max_sec,
+            "nether_cost_override_sec": nether_cost_override_sec,
+            "custom_cutoffs": custom_cutoffs,
+        }
+    )
+
+    cached = conn.execute(
+        "SELECT synced_at, result_json FROM target_splits_cache "
+        "WHERE category_id = ? AND cache_key = ?",
+        (category.id, cache_key),
+    ).fetchone()
+    if cached is not None and str(cached["synced_at"] or "") == synced_at:
+        data = json.loads(str(cached["result_json"]))
+        data["cached"] = True
+        return data
+
+    result = calculate_target_splits(
+        conn,
+        category,
+        target_sec=target_sec,
+        start_date=start_date,
+        end_date=end_date,
+        recent_runs=recent_runs,
+        min_world_num=min_world_num,
+        max_world_num=max_world_num,
+        mode=mode,
+        end_clear_rate=end_clear_rate,
+        end_max_sec=end_max_sec,
+        nether_cost_override_sec=nether_cost_override_sec,
+        custom_cutoffs=custom_cutoffs,
+    )
+    result["cached"] = False
+
+    if result.get("feasible"):
+        conn.execute(
+            "INSERT INTO target_splits_cache (category_id, cache_key, synced_at, result_json) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(category_id, cache_key) DO UPDATE SET "
+            "synced_at = excluded.synced_at, result_json = excluded.result_json",
+            (
+                category.id,
+                cache_key,
+                synced_at,
+                json.dumps(result, ensure_ascii=False),
+            ),
+        )
+    return result
+
+
+def prewarm_default_target_splits(
+    conn: sqlite3.Connection, category: CategoryConfig
+) -> None:
+    """Invalidate stale cached calculations for category and precompute default view."""
+    conn.execute(
+        "DELETE FROM target_splits_cache WHERE category_id = ?",
+        (category.id,),
+    )
+    get_or_calculate_target_splits(conn, category, mode="best-real")

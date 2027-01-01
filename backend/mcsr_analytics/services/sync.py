@@ -14,6 +14,7 @@ from mcsr_analytics.parsers.logs import sync_category_logs
 from mcsr_analytics.parsers.records import sync_global_records
 from mcsr_analytics.services.activity import rebuild_category_activity
 from mcsr_analytics.services.run_reach import rebuild_category_runs
+from mcsr_analytics.services.target_splits import prewarm_default_target_splits
 
 
 def sync_categories(
@@ -83,6 +84,8 @@ def sync_categories(
                     act_stats["pb_count"],
                 ),
             )
+
+            prewarm_default_target_splits(conn, cat)
 
             results.append(
                 {

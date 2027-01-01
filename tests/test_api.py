@@ -81,7 +81,10 @@ def test_api_health_sync_and_reports(tmp_path: Path) -> None:
 
     r_health = client.get("/api/health")
     assert r_health.status_code == 200
-    assert r_health.json()["categories_count"] == 1
+    health_body = r_health.json()
+    assert health_body["categories_count"] == 1
+    assert health_body["syncing"] is False
+    assert health_body["sync_seq"] == 0
 
     r_sync = client.post("/api/sync", json={"category_ids": ["rsg"]})
     assert r_sync.status_code == 200
@@ -160,9 +163,12 @@ def test_api_category_crud_and_path_validation(tmp_path: Path) -> None:
 
 def test_cli_serve_open_flag() -> None:
     parser = build_parser()
-    args = parser.parse_args(["serve", "--open", "--sync-on-start", "--port", "8123"])
+    args = parser.parse_args(
+        ["serve", "--open", "--sync-on-start", "--bg-sync", "--port", "8123"]
+    )
     assert args.command == "serve"
     assert args.open_browser is True
     assert args.sync_on_start is True
+    assert args.bg_sync is True
     assert args.port == 8123
 

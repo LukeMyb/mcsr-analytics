@@ -9,7 +9,12 @@ from fastapi.testclient import TestClient
 from mcsr_analytics.api import create_app
 from mcsr_analytics.config import AppSettings, CategoryConfig, McsrConfig, save_config
 from mcsr_analytics.db import get_connection, init_db
-from mcsr_analytics.services.target_splits import calculate_target_splits, parse_mmss
+from mcsr_analytics.services.target_splits import (
+    calculate_target_splits,
+    get_or_calculate_target_splits,
+    parse_mmss,
+    prewarm_default_target_splits,
+)
 
 
 def _seed_synthetic_runs(db_path: Path, cat_id: str, include_blind: bool = True) -> None:
@@ -211,4 +216,45 @@ def test_target_splits_api_endpoint(tmp_path: Path) -> None:
     )
     assert r_ts_recent.status_code == 200
     assert r_ts_recent.json()["data_summary"]["nether_count"] == 20
+
+
+def test_target_splits_sqlite_cache_and_prewarm(tmp_path: Path) -> None:
+    db_path = tmp_path / "cache.db"
+    _seed_synthetic_runs(db_path, "rsg", include_blind=True)
+    cat = CategoryConfig(id="rsg", label="RSG", instance_dir=str(tmp_path))
+
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "INSERT INTO category_sync_state (category_id, last_synced_at) VALUES (?, ?)",
+            ("rsg", "2026-10-01T12:00:00"),
+        )
+        conn.commit()
+
+        # First call computes & caches
+        r1 = get_or_calculate_target_splits(conn, cat, mode="best-real")
+        assert r1["feasible"] is True
+        assert r1["cached"] is False
+
+        # Second identical call hits SQLite cache
+        r2 = get_or_calculate_target_splits(conn, cat, mode="best-real")
+        assert r2["cached"] is True
+        assert r2["splits"] == r1["splits"]
+        assert r2["metrics"] == r1["metrics"]
+
+        # Updating sync timestamp invalidates stale cache entries
+        conn.execute(
+            "UPDATE category_sync_state SET last_synced_at = ? WHERE category_id = ?",
+            ("2026-10-02T12:00:00", "rsg"),
+        )
+        conn.commit()
+        r3 = get_or_calculate_target_splits(conn, cat, mode="best-real")
+        assert r3["cached"] is False
+
+        # Prewarm populates cache cleanly
+        conn.execute("DELETE FROM target_splits_cache")
+        conn.commit()
+        prewarm_default_target_splits(conn, cat)
+        r4 = get_or_calculate_target_splits(conn, cat, mode="best-real")
+        assert r4["cached"] is True
+
 
