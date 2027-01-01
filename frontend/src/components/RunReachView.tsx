@@ -16,6 +16,11 @@ import type {
   RunsReport,
   StageMeta,
 } from "../api/types";
+import {
+  readStoredJson,
+  useStoredState,
+  writeStoredJson,
+} from "../hooks/useStoredState";
 
 interface RunReachViewProps {
   readonly category: Category;
@@ -27,6 +32,25 @@ interface RunReachViewProps {
 type SubTab = "detail" | "world" | "table";
 type SortOrder = "newest" | "oldest" | "fastest";
 type YScaleMode = "auto" | "fixed";
+
+const isSubTab = (v: unknown): v is SubTab =>
+  v === "detail" || v === "world" || v === "table";
+const isSortOrder = (v: unknown): v is SortOrder =>
+  v === "newest" || v === "oldest" || v === "fastest";
+const isYScaleMode = (v: unknown): v is YScaleMode =>
+  v === "auto" || v === "fixed";
+const isDetailPageSize = (v: unknown): v is number =>
+  v === 25 || v === 50 || v === 100 || v === 99_999;
+const isTablePageSize = (v: unknown): v is number =>
+  v === 30 || v === 50 || v === 100;
+const isStageKey = (v: unknown): v is string =>
+  typeof v === "string" && STAGE_ORDER.includes(v as (typeof STAGE_ORDER)[number]);
+const isPositiveNumber = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v > 0;
+
+function worldSpanStorageKey(catId: string): string {
+  return `mcsr-analytics.runReach.worldSpan.${catId}`;
+}
 
 const STAGE_ORDER = [
   "overworld",
@@ -164,13 +188,39 @@ export function RunReachView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [subTab, setSubTab] = useState<SubTab>("detail");
-  const [minStage, setMinStage] = useState<string>("nether_in");
-  const [detailPageSize, setDetailPageSize] = useState<number>(50);
-  const [worldSpan, setWorldSpan] = useState<number>(20_000);
-  const [tablePageSize, setTablePageSize] = useState<number>(50);
-  const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
-  const [yScaleMode, setYScaleMode] = useState<YScaleMode>("auto");
+  const [subTab, setSubTab] = useStoredState<SubTab>(
+    "mcsr-analytics.runReach.subTab",
+    "detail",
+    isSubTab
+  );
+  const [minStage, setMinStage] = useStoredState<string>(
+    "mcsr-analytics.runReach.minStage",
+    "nether_in",
+    isStageKey
+  );
+  const [detailPageSize, setDetailPageSize] = useStoredState<number>(
+    "mcsr-analytics.runReach.detailPageSize",
+    50,
+    isDetailPageSize
+  );
+  const [worldSpan, setWorldSpan] = useState<number>(() =>
+    readStoredJson(worldSpanStorageKey(category.id), 20_000, isPositiveNumber)
+  );
+  const [tablePageSize, setTablePageSize] = useStoredState<number>(
+    "mcsr-analytics.runReach.tablePageSize",
+    50,
+    isTablePageSize
+  );
+  const [sortOrder, setSortOrder] = useStoredState<SortOrder>(
+    "mcsr-analytics.runReach.sortOrder",
+    "newest",
+    isSortOrder
+  );
+  const [yScaleMode, setYScaleMode] = useStoredState<YScaleMode>(
+    "mcsr-analytics.runReach.yScaleMode",
+    "auto",
+    isYScaleMode
+  );
 
   const [page, setPage] = useState<number>(0);
   const [highlightedWorld, setHighlightedWorld] = useState<number | null>(null);
@@ -180,11 +230,21 @@ export function RunReachView({
     y: number;
   } | null>(null);
 
-  // Reset stage default when category changes
+  const handleChangeWorldSpan = useCallback(
+    (nextSpan: number) => {
+      setWorldSpan(nextSpan);
+      writeStoredJson(worldSpanStorageKey(category.id), nextSpan);
+    },
+    [category.id]
+  );
+
+  // Clear transient selection/hover & restore per-category worldSpan on category switch
   useEffect(() => {
-    setMinStage("nether_in");
     setHighlightedWorld(null);
     setHovered(null);
+    setWorldSpan(
+      readStoredJson(worldSpanStorageKey(category.id), 20_000, isPositiveNumber)
+    );
   }, [category.id]);
 
   // Fetch runs from API
@@ -203,11 +263,26 @@ export function RunReachView({
       .then((res) => {
         if (cancelled) return;
         setReport(res);
-        // Set sensible default worldSpan for small vs large categories
+        // Fallback from overworld filter if this category does not track overworld runs
+        if (!res.keep_overworld_runs) {
+          setMinStage((prev) => (prev === "overworld" ? "nether_in" : prev));
+        }
+        // Validate stored worldSpan against available options for this category's scale
         const opts = computeSpanOptions(res.total_worlds);
-        setWorldSpan((prev) =>
-          opts.some((o) => o.value === prev) ? prev : opts[Math.min(2, opts.length - 1)].value
+        const savedSpan = readStoredJson<number | null>(
+          worldSpanStorageKey(category.id),
+          null,
+          (v): v is number | null => v === null || isPositiveNumber(v)
         );
+        if (savedSpan !== null && opts.some((o) => o.value === savedSpan)) {
+          setWorldSpan(savedSpan);
+        } else {
+          setWorldSpan((prev) =>
+            opts.some((o) => o.value === prev)
+              ? prev
+              : opts[Math.min(2, opts.length - 1)].value
+          );
+        }
         if (res.pbs.length > 0) {
           const best = res.pbs[res.pbs.length - 1];
           onCurrentPbResolved?.(fmtMmss(best.duration_sec));
@@ -771,7 +846,7 @@ export function RunReachView({
                     <button
                       key={opt.value}
                       type="button"
-                      onClick={() => setWorldSpan(opt.value)}
+                      onClick={() => handleChangeWorldSpan(opt.value)}
                       className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
                         worldSpan === opt.value
                           ? "bg-slate-700 text-slate-100"

@@ -24,6 +24,47 @@ import type {
   TargetSplitsRequest,
 } from "../api/types";
 import { EChart } from "./EChart";
+import {
+  readStoredJson,
+  useStoredState,
+  writeStoredJson,
+} from "../hooks/useStoredState";
+
+const isPolicyMode = (v: unknown): v is PolicyMode =>
+  v === "best-real" || v === "sweet-98" || v === "sweet-95" || v === "bellman-opt";
+const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
+
+interface StoredCategoryTargetOpts {
+  targetInput: string;
+  zeroCycleOnly: boolean;
+  endMaxSecInput: string;
+  endRateInput: string;
+  netherCostInput: string;
+}
+
+const DEFAULT_CAT_OPTS: StoredCategoryTargetOpts = {
+  targetInput: "",
+  zeroCycleOnly: false,
+  endMaxSecInput: "65",
+  endRateInput: "",
+  netherCostInput: "",
+};
+
+const isStoredCategoryTargetOpts = (v: unknown): v is StoredCategoryTargetOpts => {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  return (
+    typeof o.targetInput === "string" &&
+    typeof o.zeroCycleOnly === "boolean" &&
+    typeof o.endMaxSecInput === "string" &&
+    typeof o.endRateInput === "string" &&
+    typeof o.netherCostInput === "string"
+  );
+};
+
+function targetOptsStorageKey(catId: string): string {
+  return `mcsr-analytics.targetSplits.opts.${catId}`;
+}
 
 interface TargetSplitsViewProps {
   readonly category: Category;
@@ -125,12 +166,28 @@ export function TargetSplitsView({
   refreshNonce,
   onCurrentPbResolved,
 }: TargetSplitsViewProps) {
-  const [mode, setMode] = useState<PolicyMode>("best-real");
-  const [targetInput, setTargetInput] = useState("");
-  const [zeroCycleOnly, setZeroCycleOnly] = useState(false);
-  const [endMaxSecInput, setEndMaxSecInput] = useState("65");
-  const [endRateInput, setEndRateInput] = useState("");
-  const [netherCostInput, setNetherCostInput] = useState("");
+  const initialOpts = useMemo(
+    () =>
+      readStoredJson(
+        targetOptsStorageKey(category.id),
+        DEFAULT_CAT_OPTS,
+        isStoredCategoryTargetOpts
+      ),
+    [category.id]
+  );
+
+  const [mode, setMode] = useStoredState<PolicyMode>(
+    "mcsr-analytics.targetSplits.mode",
+    "best-real",
+    isPolicyMode
+  );
+  const [targetInput, setTargetInput] = useState(initialOpts.targetInput);
+  const [zeroCycleOnly, setZeroCycleOnly] = useState(initialOpts.zeroCycleOnly);
+  const [endMaxSecInput, setEndMaxSecInput] = useState(initialOpts.endMaxSecInput);
+  const [endRateInput, setEndRateInput] = useState(initialOpts.endRateInput);
+  const [netherCostInput, setNetherCostInput] = useState(
+    initialOpts.netherCostInput
+  );
 
   const [report, setReport] = useState<TargetSplitsReport | null>(null);
   const [customDraft, setCustomDraft] = useState<Record<string, number>>({});
@@ -139,18 +196,29 @@ export function TargetSplitsView({
   const [calculating, setCalculating] = useState(false);
   const [inputError, setInputError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useStoredState<boolean>(
+    "mcsr-analytics.targetSplits.guideOpen",
+    false,
+    isBoolean
+  );
 
-  // Reset category-specific inputs when switching category
+  // Persist category-specific target options whenever they change
   useEffect(() => {
-    setTargetInput("");
-    setEndRateInput("");
-    setNetherCostInput("");
-    setZeroCycleOnly(false);
-    setCustomDraft({});
-    setCustomDirty(false);
-    setInputError(null);
-  }, [category.id]);
+    writeStoredJson<StoredCategoryTargetOpts>(targetOptsStorageKey(category.id), {
+      targetInput,
+      zeroCycleOnly,
+      endMaxSecInput,
+      endRateInput,
+      netherCostInput,
+    });
+  }, [
+    category.id,
+    targetInput,
+    zeroCycleOnly,
+    endMaxSecInput,
+    endRateInput,
+    netherCostInput,
+  ]);
 
   const buildRequestPayload = useCallback(
     (includeCustom: boolean): TargetSplitsRequest | null => {

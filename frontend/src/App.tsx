@@ -21,9 +21,46 @@ import { RunReachView } from "./components/RunReachView";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { TargetSplitsView } from "./components/TargetSplitsView";
 import { useServerSession } from "./hooks/useServerSession";
+import {
+  readStoredJson,
+  useStoredState,
+  writeStoredJson,
+} from "./hooks/useStoredState";
 
 const CAT_STORAGE_KEY = "mcsr-analytics.category";
 const TAB_STORAGE_KEY = "mcsr-analytics.tab";
+
+const isRangeMode = (v: unknown): v is RangeMode =>
+  v === "date" || v === "count" || v === "pb";
+const isGranularity = (v: unknown): v is Granularity =>
+  v === "daily" || v === "weekly" || v === "monthly";
+const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
+const isString = (v: unknown): v is string => typeof v === "string";
+const isNullablePositiveInt = (v: unknown): v is number | null =>
+  v === null || (typeof v === "number" && Number.isInteger(v) && v >= 1);
+const isAutoRefreshMin = (v: unknown): v is number =>
+  v === 0 || v === 1 || v === 5 || v === 10;
+
+interface StoredPbRange {
+  from: number | null;
+  to: number | null;
+}
+
+const isStoredPbRange = (v: unknown): v is StoredPbRange => {
+  if (typeof v !== "object" || v === null) return false;
+  const obj = v as Record<string, unknown>;
+  const okFrom =
+    obj.from === null ||
+    (typeof obj.from === "number" && Number.isInteger(obj.from) && obj.from >= 0);
+  const okTo =
+    obj.to === null ||
+    (typeof obj.to === "number" && Number.isInteger(obj.to) && obj.to >= 0);
+  return okFrom && okTo;
+};
+
+function pbRangeStorageKey(catId: string): string {
+  return `mcsr-analytics.pbRange.${catId}`;
+}
 
 function nextDayIso(dateIso: string): string {
   const d = new Date(`${dateIso}T00:00:00`);
@@ -47,24 +84,56 @@ export function App() {
     return "activity";
   });
 
-  // Global range filter state (Date / Run Count / PB)
-  const [rangeMode, setRangeMode] = useState<RangeMode>("date");
-  const [fromDate, setFromDate] = useState("");
-  const [toDate, setToDate] = useState("");
-  const [recentRuns, setRecentRuns] = useState<number | null>(300);
+  // Global range filter state (Date / Run Count / PB) - persisted in localStorage
+  const [rangeMode, setRangeMode] = useStoredState<RangeMode>(
+    "mcsr-analytics.rangeMode",
+    "date",
+    isRangeMode
+  );
+  const [fromDate, setFromDate] = useStoredState<string>(
+    "mcsr-analytics.fromDate",
+    "",
+    isString
+  );
+  const [toDate, setToDate] = useStoredState<string>(
+    "mcsr-analytics.toDate",
+    "",
+    isString
+  );
+  const [recentRuns, setRecentRuns] = useStoredState<number | null>(
+    "mcsr-analytics.recentRuns",
+    300,
+    isNullablePositiveInt
+  );
   const [categoryPbs, setCategoryPbs] = useState<PbMilestone[]>([]);
   const [pbFromIndex, setPbFromIndex] = useState<number | null>(null);
   const [pbToIndex, setPbToIndex] = useState<number | null>(null);
 
-  const [granularity, setGranularity] = useState<Granularity>("daily");
-  const [showPbMarkers, setShowPbMarkers] = useState(true);
-  const [showDataZoom, setShowDataZoom] = useState(true);
+  const [granularity, setGranularity] = useStoredState<Granularity>(
+    "mcsr-analytics.granularity",
+    "daily",
+    isGranularity
+  );
+  const [showPbMarkers, setShowPbMarkers] = useStoredState<boolean>(
+    "mcsr-analytics.showPbMarkers",
+    true,
+    isBoolean
+  );
+  const [showDataZoom, setShowDataZoom] = useStoredState<boolean>(
+    "mcsr-analytics.showDataZoom",
+    true,
+    isBoolean
+  );
 
   const [currentPbLabel, setCurrentPbLabel] = useState<string | null>(null);
   const [loadingCats, setLoadingCats] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [bgSyncing, setBgSyncing] = useState(false);
-  const [autoRefreshMin, setAutoRefreshMin] = useState(0);
+  const [autoRefreshMin, setAutoRefreshMin] = useStoredState<number>(
+    "mcsr-analytics.autoRefreshMin",
+    0,
+    isAutoRefreshMin
+  );
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -184,11 +253,26 @@ export function App() {
       .then((list) => {
         if (cancelled) return;
         setCategoryPbs(list);
-        setPbFromIndex((prev) => {
-          if (prev !== null && prev < list.length) return prev;
-          return list.length > 0 ? list.length - 1 : null;
-        });
-        setPbToIndex((prev) => (prev !== null && prev < list.length ? prev : null));
+        const saved = readStoredJson<StoredPbRange | null>(
+          pbRangeStorageKey(selectedCategoryId),
+          null,
+          (v): v is StoredPbRange | null => v === null || isStoredPbRange(v)
+        );
+        if (saved) {
+          const validFrom =
+            saved.from !== null && saved.from < list.length ? saved.from : null;
+          const validTo =
+            saved.to !== null &&
+            saved.to < list.length &&
+            (validFrom === null || saved.to > validFrom)
+              ? saved.to
+              : null;
+          setPbFromIndex(validFrom);
+          setPbToIndex(validTo);
+        } else {
+          setPbFromIndex(list.length > 0 ? list.length - 1 : null);
+          setPbToIndex(null);
+        }
       })
       .catch(() => {
         if (!cancelled) setCategoryPbs([]);
@@ -319,9 +403,21 @@ export function App() {
             rangeMode={rangeMode}
             onChangeRangeMode={(nextMode) => {
               setRangeMode(nextMode);
-              if (nextMode === "pb" && pbFromIndex === null && categoryPbs.length > 0) {
-                setPbFromIndex(categoryPbs.length - 1);
-                setPbToIndex(null);
+              if (
+                nextMode === "pb" &&
+                pbFromIndex === null &&
+                categoryPbs.length > 0 &&
+                selectedCategoryId
+              ) {
+                const saved = readStoredJson<StoredPbRange | null>(
+                  pbRangeStorageKey(selectedCategoryId),
+                  null,
+                  (v): v is StoredPbRange | null => v === null || isStoredPbRange(v)
+                );
+                if (!saved) {
+                  setPbFromIndex(categoryPbs.length - 1);
+                  setPbToIndex(null);
+                }
               }
             }}
             from={fromDate}
@@ -338,6 +434,12 @@ export function App() {
             onChangePbRange={(fIdx, tIdx) => {
               setPbFromIndex(fIdx);
               setPbToIndex(tIdx);
+              if (selectedCategoryId) {
+                writeStoredJson<StoredPbRange>(
+                  pbRangeStorageKey(selectedCategoryId),
+                  { from: fIdx, to: tIdx }
+                );
+              }
             }}
             showGranularity={activeTab === "activity"}
             granularity={granularity}
@@ -383,6 +485,7 @@ export function App() {
           />
         ) : (
           <TargetSplitsView
+            key={selectedCategory.id}
             category={selectedCategory}
             rangeFilter={activeRangeFilter}
             refreshNonce={refreshNonce}
