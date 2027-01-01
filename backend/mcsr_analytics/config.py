@@ -25,7 +25,7 @@ HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 class AppSettings(BaseModel):
     host: str = "127.0.0.1"
-    port: int = Field(default=8000, ge=1, le=65535)
+    port: int = Field(default=3052, ge=1, le=65535)
     player_name: str = ""
     global_records_dir: str = ""
     db_path: str = "data/cache.db"

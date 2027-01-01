@@ -4,7 +4,7 @@
 
 [app]
 host = "127.0.0.1"
-port = 8000
+port = 3052
 player_name = "YourMinecraftName"
 global_records_dir = "C:/Users/YourUser/speedrunigt/records"
 db_path = "data/cache.db"

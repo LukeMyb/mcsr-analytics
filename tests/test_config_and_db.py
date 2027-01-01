@@ -27,7 +27,7 @@ from mcsr_analytics.db import (
 
 def test_load_example_config() -> None:
     cfg = load_config(Path("config.example.toml"))
-    assert cfg.app.port == 8000
+    assert cfg.app.port == 3052
     assert [c.id for c in cfg.categories] == ["rsg", "fsg", "hhh"]
     assert cfg.get_category("hhh") is not None
     assert cfg.get_category("hhh").hardcore_filter == "only"  # type: ignore[union-attr]
