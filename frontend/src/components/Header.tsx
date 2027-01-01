@@ -77,7 +77,7 @@ export function Header({
               </div>
             ) : (
               <p className="truncate text-[11px] text-slate-400">
-                MCSR Activity &amp; Run Reach Tracker
+                MCSR アクティビティ &amp; ラン到達度トラッカー
               </p>
             )}
           </div>
@@ -148,7 +148,7 @@ export function Header({
             }`}
           >
             <BarChart3 className="h-3.5 w-3.5 shrink-0" />
-            <span>Run Reach</span>
+            <span>ラン到達度</span>
           </button>
         </nav>
 

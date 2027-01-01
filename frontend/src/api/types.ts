@@ -132,3 +132,52 @@ export interface SyncResponse {
   };
   categories: SyncCategoryResult[];
 }
+
+export interface StageMeta {
+  key: string;
+  label: string;
+  short: string;
+  color: string;
+}
+
+export interface ReachStatItem {
+  key: string;
+  label: string;
+  short: string;
+  color: string;
+  count: number;
+  pct_of_worlds: number;
+  pct_of_nether: number | null;
+}
+
+export interface RunItem {
+  world_num: number;
+  world_name: string;
+  date: string;
+  date_only: string;
+  epoch_ms: number;
+  duration_sec: number;
+  splits: Record<string, number>;
+  furthest: string;
+  status: "clear" | "death" | "reset";
+  outcome_short: string;
+  death_msg: string | null;
+  deaths: number;
+  rods_collected: number;
+  is_pb: boolean;
+  source: string;
+}
+
+export interface RunsReport {
+  category_id: string;
+  category_label: string;
+  keep_overworld_runs: boolean;
+  total_worlds: number;
+  total_runs: number;
+  filtered_runs: number;
+  last_synced_at: string | null;
+  stages: StageMeta[];
+  reach_stats: ReachStatItem[];
+  pbs: RunItem[];
+  runs: RunItem[];
+}

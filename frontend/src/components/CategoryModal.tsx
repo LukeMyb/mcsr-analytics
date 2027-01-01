@@ -605,7 +605,7 @@ export function CategoryModal({
                     }
                     className="h-3.5 w-3.5 accent-emerald-500"
                   />
-                  Overworld ランも Run Reach に保持（FSG向け）
+                  Overworld ランもラン到達度に保持（FSG向け）
                 </label>
               </div>
             </div>

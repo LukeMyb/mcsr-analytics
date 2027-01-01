@@ -6,6 +6,7 @@ import { ActivityView } from "./components/ActivityView";
 import { CategoryModal } from "./components/CategoryModal";
 import { GlobalFilters } from "./components/GlobalFilters";
 import { Header, type ActiveTab } from "./components/Header";
+import { RunReachView } from "./components/RunReachView";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 
 const CAT_STORAGE_KEY = "mcsr-analytics.category";
@@ -204,18 +205,13 @@ export function App() {
             onCurrentPbResolved={setCurrentPbLabel}
           />
         ) : (
-          <div className="rounded-xl border border-slate-800 bg-[#161b22] p-12 text-center">
-            <h2 className="text-sm font-semibold text-slate-200">
-              Run Reach — {selectedCategory.label}
-            </h2>
-            <p className="mt-2 text-xs text-slate-400">
-              Phase 5 で実装予定です（同期済みワールド数:{" "}
-              <span className="font-semibold text-slate-200 tabular-nums">
-                {selectedCategory.sync_state.total_worlds.toLocaleString("ja-JP")}
-              </span>
-              ）。
-            </p>
-          </div>
+          <RunReachView
+            category={selectedCategory}
+            from={fromDate}
+            to={toDate}
+            refreshNonce={refreshNonce}
+            onCurrentPbResolved={setCurrentPbLabel}
+          />
         )}
       </main>
 

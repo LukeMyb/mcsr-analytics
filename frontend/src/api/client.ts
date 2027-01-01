@@ -4,6 +4,7 @@ import type {
   CategoryInput,
   CategoryPaths,
   Granularity,
+  RunsReport,
   SyncResponse,
 } from "./types";
 
@@ -103,5 +104,24 @@ export function fetchActivity(
   const suffix = query ? `?${query}` : "";
   return requestJson<ActivityReport>(
     `/api/categories/${encodeURIComponent(categoryId)}/activity${suffix}`
+  );
+}
+
+export function fetchRuns(
+  categoryId: string,
+  params: {
+    minStage?: string;
+    startDate?: string;
+    endDate?: string;
+  } = {}
+): Promise<RunsReport> {
+  const qs = new URLSearchParams();
+  if (params.minStage) qs.set("min_stage", params.minStage);
+  if (params.startDate) qs.set("start_date", params.startDate);
+  if (params.endDate) qs.set("end_date", params.endDate);
+  const query = qs.toString();
+  const suffix = query ? `?${query}` : "";
+  return requestJson<RunsReport>(
+    `/api/categories/${encodeURIComponent(categoryId)}/runs${suffix}`
   );
 }
