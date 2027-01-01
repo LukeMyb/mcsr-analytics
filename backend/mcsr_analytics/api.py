@@ -32,6 +32,7 @@ from mcsr_analytics.parsers.common import STAGE_ORDER
 from mcsr_analytics.services.activity import get_activity_report
 from mcsr_analytics.services.run_reach import get_runs_report
 from mcsr_analytics.services.sync import sync_categories
+from mcsr_analytics.services.target_splits import PolicyMode, calculate_target_splits
 from mcsr_analytics.session import SessionTracker
 
 PARSING_SENSITIVE_FIELDS = ("id", "instance_dir", "world_prefix", "uses_seedqueue")
@@ -45,6 +46,17 @@ class SyncRequest(BaseModel):
 class PathValidationRequest(BaseModel):
     instance_dir: str
     pb_archive_dir: str | None = None
+
+
+class TargetSplitsRequest(BaseModel):
+    target_sec: int | None = Field(default=None, ge=30, le=7200)
+    start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    mode: PolicyMode = "best-real"
+    end_clear_rate: float | None = Field(default=None, ge=0.05, le=1.0)
+    end_max_sec: int | None = Field(default=None, ge=15, le=1800)
+    nether_cost_override_sec: float | None = Field(default=None, ge=10.0, le=7200.0)
+    custom_cutoffs: dict[str, int] | None = None
 
 
 class CategoryResponse(CategoryConfig):
@@ -350,6 +362,34 @@ def create_app(
                 min_stage=min_stage,
                 start_date=start_date,
                 end_date=end_date,
+            )
+
+    @app.post("/api/categories/{category_id}/target-splits")
+    def compute_target_splits(
+        category_id: str,
+        req: TargetSplitsRequest | None = None,
+    ) -> dict[str, Any]:
+        cfg = _get_cfg()
+        cat = cfg.get_category(category_id)
+        if cat is None:
+            raise HTTPException(
+                status_code=404, detail=f"Category '{category_id}' not found"
+            )
+        payload = req or TargetSplitsRequest()
+        db_path = Path(cfg.app.db_path)
+        init_db(db_path)
+        with get_connection(db_path) as conn:
+            return calculate_target_splits(
+                conn,
+                cat,
+                target_sec=payload.target_sec,
+                start_date=payload.start_date,
+                end_date=payload.end_date,
+                mode=payload.mode,
+                end_clear_rate=payload.end_clear_rate,
+                end_max_sec=payload.end_max_sec,
+                nether_cost_override_sec=payload.nether_cost_override_sec,
+                custom_cutoffs=payload.custom_cutoffs,
             )
 
     # Optional static frontend serving when built

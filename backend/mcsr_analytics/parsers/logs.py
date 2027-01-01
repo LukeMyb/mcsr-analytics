@@ -67,8 +67,8 @@ def _parse_single_log_file(
     is_latest: bool,
     category: CategoryConfig,
     player_name: str,
-) -> tuple[dict[int, dict[str, Any]], set[str], dict[int, dict[str, Any]]]:
-    """Parse one log file into world events, session dates, and fallback runs."""
+) -> tuple[dict[int, dict[str, Any]], set[str], dict[int, dict[str, Any]], int]:
+    """Parse one log file into world events, session dates, fallback runs, and active_sec."""
     lines = _read_log_lines(fpath)
     if is_latest:
         cur_date = base_date - timedelta(days=_count_rollovers(lines))
@@ -92,6 +92,7 @@ def _parse_single_log_file(
     log_runs: dict[int, dict[str, Any]] = {}
 
     prev_sec: int | None = None
+    active_sec = 0
     last_created_world: int | None = None
     current_wid: int | None = None
     last_active_wid: int | None = None
@@ -109,8 +110,12 @@ def _parse_single_log_file(
         ts: int | None = None
         if mt:
             ts = hms_to_sec(mt.group(1), mt.group(2), mt.group(3))
-            if prev_sec is not None and ts < prev_sec - 3600:
-                cur_date += timedelta(days=1)
+            if prev_sec is not None:
+                if ts < prev_sec - 3600:
+                    cur_date += timedelta(days=1)
+                dt_gap = diff_sec(prev_sec, ts)
+                if dt_gap <= 600:
+                    active_sec += dt_gap
             prev_sec = ts
         d_iso = cur_date.isoformat()
 
@@ -293,7 +298,7 @@ def _parse_single_log_file(
             if dur >= 5.0:
                 filtered_runs[wnum] = rec
 
-    return world_events, session_dates, filtered_runs
+    return world_events, session_dates, filtered_runs, active_sec
 
 
 def sync_category_logs(
@@ -316,10 +321,13 @@ def sync_category_logs(
         return {"total_files": 0, "parsed_files": 0, "skipped_files": 0, "error_files": 0}
 
     cached_rows = conn.execute(
-        "SELECT filename, mtime, size FROM log_files WHERE category_id = ?",
+        "SELECT filename, mtime, size, file_date FROM log_files WHERE category_id = ?",
         (cat_id,),
     ).fetchall()
-    cached_sig = {str(r["filename"]): (int(r["mtime"]), int(r["size"])) for r in cached_rows}
+    cached_sig = {
+        str(r["filename"]): (int(r["mtime"]), int(r["size"]), r["file_date"])
+        for r in cached_rows
+    }
 
     disk_files: list[tuple[date, Path, bool]] = []
     disk_names: set[str] = set()
@@ -369,12 +377,18 @@ def sync_category_logs(
             error_count += 1
             continue
         sig = (int(st.st_mtime), st.st_size)
-        if cached_sig.get(fpath.name) == sig:
+        cached_entry = cached_sig.get(fpath.name)
+        if (
+            cached_entry is not None
+            and cached_entry[0] == sig[0]
+            and cached_entry[1] == sig[1]
+            and cached_entry[2] is not None
+        ):
             skipped_count += 1
             continue
 
         try:
-            world_events, session_dates, log_runs = _parse_single_log_file(
+            world_events, session_dates, log_runs, active_sec = _parse_single_log_file(
                 fpath, base_date, is_latest, category, player_name
             )
         except OSError:
@@ -445,11 +459,13 @@ def sync_category_logs(
             )
 
         conn.execute(
-            "INSERT INTO log_files (category_id, filename, mtime, size, parsed_at) "
-            "VALUES (?, ?, ?, ?, ?) "
+            "INSERT INTO log_files "
+            "(category_id, filename, mtime, size, parsed_at, file_date, active_sec) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(category_id, filename) DO UPDATE SET "
-            "mtime = excluded.mtime, size = excluded.size, parsed_at = excluded.parsed_at",
-            (cat_id, fname, sig[0], sig[1], now_iso),
+            "mtime = excluded.mtime, size = excluded.size, parsed_at = excluded.parsed_at, "
+            "file_date = excluded.file_date, active_sec = excluded.active_sec",
+            (cat_id, fname, sig[0], sig[1], now_iso, base_date.isoformat(), active_sec),
         )
 
     return {

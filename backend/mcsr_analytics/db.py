@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS log_files (
     mtime       INTEGER NOT NULL,
     size        INTEGER NOT NULL,
     parsed_at   TEXT NOT NULL,
+    file_date   TEXT,
+    active_sec  INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (category_id, filename)
 );
 
@@ -191,10 +193,20 @@ def connect_db(db_path: Path | str) -> sqlite3.Connection:
 
 
 def init_db(db_path: Path | str) -> Path:
-    """Create database file and schema idempotently."""
+    """Create database file and schema idempotently (with v1 -> v2 migration)."""
     path = Path(db_path)
     with get_connection(path) as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(log_files)").fetchall()
+        }
+        if "file_date" not in cols:
+            conn.execute("ALTER TABLE log_files ADD COLUMN file_date TEXT")
+        if "active_sec" not in cols:
+            conn.execute(
+                "ALTER TABLE log_files ADD COLUMN active_sec INTEGER NOT NULL DEFAULT 0"
+            )
         conn.execute(
             "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

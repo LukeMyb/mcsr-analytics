@@ -19,8 +19,14 @@ from mcsr_analytics.config import (
     load_config,
     resolve_config_path,
 )
-from mcsr_analytics.db import get_schema_version, init_db, list_tables
+from mcsr_analytics.db import get_connection, get_schema_version, init_db, list_tables
+from mcsr_analytics.parsers.common import fmt_mmss
 from mcsr_analytics.services.sync import sync_categories
+from mcsr_analytics.services.target_splits import (
+    PolicyMode,
+    calculate_target_splits,
+    parse_mmss,
+)
 from mcsr_analytics.session import SessionTracker
 
 
@@ -240,6 +246,92 @@ def cmd_serve(
     return 0
 
 
+def cmd_target_splits(
+    config_path: Path | None,
+    category_id: str,
+    target_str: str | None,
+    since_date: str | None,
+    until_date: str | None,
+    mode: PolicyMode,
+    end_rate: float | None,
+    end_max_sec: int | None,
+    nether_cost_sec: float | None,
+) -> int:
+    cfg_file = resolve_config_path(config_path)
+    try:
+        cfg = load_config(cfg_file)
+    except (OSError, ValueError) as exc:
+        print(f"[ERROR] Failed to load config ({cfg_file}): {exc}", file=sys.stderr)
+        return 1
+
+    cat = cfg.get_category(category_id)
+    if cat is None:
+        print(f"[ERROR] Category '{category_id}' not found.", file=sys.stderr)
+        return 1
+
+    target_sec: int | None = None
+    if target_str:
+        try:
+            target_sec = parse_mmss(target_str)
+        except ValueError as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
+
+    db_path = Path(cfg.app.db_path)
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        res = calculate_target_splits(
+            conn,
+            cat,
+            target_sec=target_sec,
+            start_date=since_date,
+            end_date=until_date,
+            mode=mode,
+            end_clear_rate=end_rate,
+            end_max_sec=end_max_sec,
+            nether_cost_override_sec=nether_cost_sec,
+        )
+
+    if not res["feasible"]:
+        print(f"[ERROR] {res.get('error', 'Target splits infeasible.')}", file=sys.stderr)
+        return 1
+
+    ds = res["data_summary"]
+    m = res["metrics"]
+    om = res["optimal_metrics"]
+    pb_lbl = fmt_mmss(res["current_pb_sec"])
+    tgt_lbl = fmt_mmss(res["target_sec"])
+    sob_lbl = fmt_mmss(res["sum_of_best_sec"])
+
+    print(f"[{cat.label}] Target Splits ({pb_lbl} -> {tgt_lbl}, SoB={sob_lbl}, mode={mode})")
+    print(
+        f"Data   : {ds['start_date']} .. {ds['end_date']} | "
+        f"{ds['active_hours']:.1f}h active | N={ds['nether_count']} (NPH {ds['nph']:.2f}) | "
+        f"Nether cost={fmt_mmss(ds['used_nether_cost_sec'])}"
+    )
+    print(
+        f"Result : {m['hours_per_pb']}h/PB "
+        f"(Eff {m['efficiency_pct']}% of {om['hours_per_pb']}h opt) | "
+        f"P(PB|N)={m['pb_prob_per_nether_pct']:.3f}% | "
+        f"Median ~{m['median_hours']}h ({m['median_nethers']} N)"
+    )
+    if res["warnings"]:
+        for w in res["warnings"]:
+            print(f"  [WARN] {w}")
+
+    print()
+    print(f"{'Split':<20} {'Target':>7} {'Delta':>7} {'Opt':>7} {'Diff':>7}")
+    print("-" * 52)
+    for sp in res["splits"]:
+        diff = sp["diff_sec"]
+        diff_s = f"{diff:+d}s" if diff != 0 else "0s"
+        print(
+            f"{sp['label']:<20} {fmt_mmss(sp['target_sec']):>7} "
+            f"{fmt_mmss(sp['delta_sec']):>7} {fmt_mmss(sp['optimal_sec']):>7} {diff_s:>7}"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcsr-analytics",
@@ -309,6 +401,39 @@ def build_parser() -> argparse.ArgumentParser:
         help="Grace period in seconds before exiting after the last tab closes (default: 2.5)",
     )
 
+    p_ts = sub.add_parser(
+        "target-splits",
+        help="Calculate optimal reset split thresholds via Bellman DP + Dinkelbach method",
+    )
+    p_ts.add_argument("category", help="Category id (e.g. rsg, fsg, hhh)")
+    p_ts.add_argument("--target", default=None, help="Target clear time (M:SS, default: PB-1s)")
+    p_ts.add_argument("--since", default=None, help="Start date YYYY-MM-DD")
+    p_ts.add_argument("--until", default=None, help="End date YYYY-MM-DD")
+    p_ts.add_argument(
+        "--mode",
+        choices=["best-real", "sweet-98", "sweet-95", "bellman-opt"],
+        default="best-real",
+        help="Cutoff policy mode (default: best-real)",
+    )
+    p_ts.add_argument(
+        "--end-rate",
+        type=float,
+        default=None,
+        help="Override end_in -> clear success rate (0.05..1.0)",
+    )
+    p_ts.add_argument(
+        "--end-max-sec",
+        type=int,
+        default=None,
+        help="Filter end_in -> clear durations <= N seconds (e.g. 65 for zero-cycle)",
+    )
+    p_ts.add_argument(
+        "--nether-cost",
+        type=float,
+        default=None,
+        help="Override average seconds to reach Nether",
+    )
+
     return parser
 
 
@@ -330,6 +455,20 @@ def main(argv: list[str] | None = None) -> None:
                 args.open_browser,
                 args.exit_on_close,
                 args.exit_grace_sec,
+            )
+        )
+    if args.command == "target-splits":
+        raise SystemExit(
+            cmd_target_splits(
+                args.config,
+                args.category,
+                args.target,
+                args.since,
+                args.until,
+                args.mode,
+                args.end_rate,
+                args.end_max_sec,
+                args.nether_cost,
             )
         )
 
