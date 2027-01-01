@@ -191,3 +191,24 @@ def test_target_splits_api_endpoint(tmp_path: Path) -> None:
     body = r.json()
     assert body["feasible"] is True
     assert "clear " in body["export_text"]
+
+    # Test recent_runs and min_world_num filters + /pbs endpoint
+    r_pbs = client.get("/api/categories/rsg/pbs")
+    assert r_pbs.status_code == 200
+    assert len(r_pbs.json()) == 1
+
+    r_recent = client.get("/api/categories/rsg/runs?recent_runs=10")
+    assert r_recent.status_code == 200
+    assert len(r_recent.json()["runs"]) == 10
+
+    r_world = client.get("/api/categories/rsg/runs?min_world_num=11&max_world_num=20")
+    assert r_world.status_code == 200
+    assert [x["world_num"] for x in r_world.json()["runs"]] == list(range(11, 21))
+
+    r_ts_recent = client.post(
+        "/api/categories/rsg/target-splits",
+        json={"mode": "best-real", "recent_runs": 20},
+    )
+    assert r_ts_recent.status_code == 200
+    assert r_ts_recent.json()["data_summary"]["nether_count"] == 20
+

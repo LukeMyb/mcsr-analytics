@@ -232,14 +232,28 @@ def get_activity_report(
     start_date: str | None = None,
     end_date: str | None = None,
     granularity: str = "daily",
+    recent_runs: int | None = None,
 ) -> dict[str, Any]:
     """Query materialized daily activity & PBs for API responses."""
     cat_id = category.id
+    eff_start = start_date
+    if recent_runs is not None and recent_runs > 0 and not eff_start:
+        row = conn.execute(
+            "SELECT MIN(date_only) AS min_d FROM ("
+            "  SELECT date_only FROM category_runs "
+            "  WHERE category_id = ? AND date_only != '' "
+            "  ORDER BY world_num DESC LIMIT ?"
+            ")",
+            (cat_id, recent_runs),
+        ).fetchone()
+        if row and row["min_d"]:
+            eff_start = str(row["min_d"])
+
     clauses = ["category_id = ?"]
     params: list[Any] = [cat_id]
-    if start_date:
+    if eff_start:
         clauses.append("date >= ?")
-        params.append(start_date)
+        params.append(eff_start)
     if end_date:
         clauses.append("date <= ?")
         params.append(end_date)

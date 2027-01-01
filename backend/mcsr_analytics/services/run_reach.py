@@ -359,6 +359,9 @@ def get_runs_report(
     min_stage: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
+    recent_runs: int | None = None,
+    min_world_num: int | None = None,
+    max_world_num: int | None = None,
 ) -> dict[str, Any]:
     """Query materialized runs, reach stats, and PBs for API responses."""
     cat_id = category.id
@@ -370,6 +373,12 @@ def get_runs_report(
     if end_date:
         clauses.append("date_only <= ?")
         params.append(end_date)
+    if min_world_num is not None:
+        clauses.append("world_num >= ?")
+        params.append(min_world_num)
+    if max_world_num is not None:
+        clauses.append("world_num <= ?")
+        params.append(max_world_num)
 
     rows = conn.execute(
         f"SELECT world_num, world_name, date, date_only, epoch_ms, duration_sec, "
@@ -378,6 +387,9 @@ def get_runs_report(
         f"FROM category_runs WHERE {' AND '.join(clauses)} ORDER BY world_num",
         params,
     ).fetchall()
+
+    if recent_runs is not None and recent_runs > 0 and len(rows) > recent_runs:
+        rows = rows[-recent_runs:]
 
     sync_row = conn.execute(
         "SELECT last_synced_at, total_worlds FROM category_sync_state WHERE category_id = ?",

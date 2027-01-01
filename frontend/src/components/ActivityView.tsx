@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { EChartsCoreOption } from "echarts";
 import { fetchActivity } from "../api/client";
 import type {
+  ActiveRangeFilter,
   ActivityRecord,
   ActivityReport,
   Category,
@@ -11,11 +12,9 @@ import { EChart } from "./EChart";
 
 interface ActivityViewProps {
   readonly category: Category;
-  readonly from: string;
-  readonly to: string;
+  readonly rangeFilter: ActiveRangeFilter;
   readonly granularity: Granularity;
   readonly showPbMarkers: boolean;
-  readonly showMovingAvg: boolean;
   readonly showDataZoom: boolean;
   readonly refreshNonce: number;
   readonly onCurrentPbResolved?: (pbLabel: string | null) => void;
@@ -44,11 +43,9 @@ function escapeHtml(raw: string): string {
 
 export function ActivityView({
   category,
-  from,
-  to,
+  rangeFilter,
   granularity,
   showPbMarkers,
-  showMovingAvg,
   showDataZoom,
   refreshNonce,
   onCurrentPbResolved,
@@ -66,13 +63,15 @@ export function ActivityView({
     Promise.all([
       fetchActivity(category.id, {
         granularity,
-        startDate: from || undefined,
-        endDate: to || undefined,
+        startDate: rangeFilter.startDate,
+        endDate: rangeFilter.endDate,
+        recentRuns: rangeFilter.recentRuns,
       }),
       fetchActivity(category.id, {
         granularity: "monthly",
-        startDate: from || undefined,
-        endDate: to || undefined,
+        startDate: rangeFilter.startDate,
+        endDate: rangeFilter.endDate,
+        recentRuns: rangeFilter.recentRuns,
       }),
     ])
       .then(([mainRes, monthRes]) => {
@@ -92,21 +91,18 @@ export function ActivityView({
     return () => {
       cancelled = true;
     };
-  }, [category.id, from, to, granularity, refreshNonce, onCurrentPbResolved]);
+  }, [
+    category.id,
+    rangeFilter.startDate,
+    rangeFilter.endDate,
+    rangeFilter.recentRuns,
+    granularity,
+    refreshNonce,
+    onCurrentPbResolved,
+  ]);
 
   const records = useMemo(() => report?.records ?? [], [report]);
   const summary = report?.summary;
-
-  const movingAvg = useMemo(() => {
-    if (granularity !== "daily" || records.length === 0) return [];
-    const win = 7;
-    let acc = 0;
-    return records.map((r, i) => {
-      acc += r.resets;
-      if (i >= win) acc -= records[i - win].resets;
-      return Number((acc / Math.min(i + 1, win)).toFixed(1));
-    });
-  }, [granularity, records]);
 
   const chartOption = useMemo<EChartsCoreOption>(() => {
     const labels = records.map((r) =>
@@ -179,21 +175,6 @@ export function ActivityView({
       },
     ];
 
-    if (granularity === "daily" && showMovingAvg && movingAvg.length > 1) {
-      series.push({
-        name: "7日移動平均",
-        type: "line",
-        data: movingAvg,
-        smooth: true,
-        showSymbol: false,
-        lineStyle: {
-          color: "#f59e0b",
-          width: 2,
-        },
-        itemStyle: { color: "#f59e0b" },
-      });
-    }
-
     return {
       backgroundColor: "transparent",
       textStyle: {
@@ -238,12 +219,6 @@ export function ActivityView({
             `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#94a3b8">セッション</span><b>${rec.sessions}</b></div>`,
             `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#94a3b8">累計リセット</span><b>${fmtInt(rec.cumulative)}</b></div>`,
           ];
-
-          if (granularity === "daily" && showMovingAvg && movingAvg[idx] !== undefined) {
-            rows.push(
-              `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#f59e0b">7日移動平均</span><b>${fmtDec(movingAvg[idx], 1)}</b></div>`
-            );
-          }
 
           if (rec.min_num !== null && rec.max_num !== null) {
             rows.push(
@@ -300,7 +275,7 @@ export function ActivityView({
         : [{ type: "inside" }],
       series,
     };
-  }, [records, granularity, category.color, showPbMarkers, showMovingAvg, showDataZoom, movingAvg]);
+  }, [records, granularity, category.color, showPbMarkers, showDataZoom]);
 
   const monthlyRecords = useMemo(
     () => [...(monthlyReport?.records ?? [])].reverse(),
@@ -446,12 +421,6 @@ export function ActivityView({
               <span className="h-2.5 w-2.5 rounded-xs bg-rose-500" />
               ピーク
             </span>
-            {granularity === "daily" && showMovingAvg && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-0.5 w-3 bg-amber-400" />
-                7日MA
-              </span>
-            )}
             {showPbMarkers && (
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />

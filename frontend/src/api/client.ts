@@ -4,6 +4,7 @@ import type {
   CategoryInput,
   CategoryPaths,
   Granularity,
+  PbMilestone,
   RunsReport,
   SyncResponse,
   TargetSplitsReport,
@@ -90,18 +91,26 @@ export function triggerSync(
   });
 }
 
+export function fetchCategoryPbs(categoryId: string): Promise<PbMilestone[]> {
+  return requestJson<PbMilestone[]>(
+    `/api/categories/${encodeURIComponent(categoryId)}/pbs`
+  );
+}
+
 export function fetchActivity(
   categoryId: string,
   params: {
     granularity?: Granularity;
     startDate?: string;
     endDate?: string;
+    recentRuns?: number;
   } = {}
 ): Promise<ActivityReport> {
   const qs = new URLSearchParams();
   if (params.granularity) qs.set("granularity", params.granularity);
   if (params.startDate) qs.set("start_date", params.startDate);
   if (params.endDate) qs.set("end_date", params.endDate);
+  if (params.recentRuns) qs.set("recent_runs", String(params.recentRuns));
   const query = qs.toString();
   const suffix = query ? `?${query}` : "";
   return requestJson<ActivityReport>(
@@ -115,12 +124,18 @@ export function fetchRuns(
     minStage?: string;
     startDate?: string;
     endDate?: string;
+    recentRuns?: number;
+    minWorldNum?: number;
+    maxWorldNum?: number;
   } = {}
 ): Promise<RunsReport> {
   const qs = new URLSearchParams();
   if (params.minStage) qs.set("min_stage", params.minStage);
   if (params.startDate) qs.set("start_date", params.startDate);
   if (params.endDate) qs.set("end_date", params.endDate);
+  if (params.recentRuns) qs.set("recent_runs", String(params.recentRuns));
+  if (params.minWorldNum !== undefined) qs.set("min_world_num", String(params.minWorldNum));
+  if (params.maxWorldNum !== undefined) qs.set("max_world_num", String(params.maxWorldNum));
   const query = qs.toString();
   const suffix = query ? `?${query}` : "";
   return requestJson<RunsReport>(

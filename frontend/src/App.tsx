@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { X } from "lucide-react";
-import { fetchCategories, triggerSync } from "./api/client";
-import type { Category, Granularity } from "./api/types";
+import { fetchCategories, fetchCategoryPbs, triggerSync } from "./api/client";
+import type {
+  ActiveRangeFilter,
+  Category,
+  Granularity,
+  PbMilestone,
+  RangeMode,
+} from "./api/types";
 import { ActivityView } from "./components/ActivityView";
 import { CategoryModal } from "./components/CategoryModal";
 import { GlobalFilters } from "./components/GlobalFilters";
@@ -13,6 +19,16 @@ import { useServerSession } from "./hooks/useServerSession";
 
 const CAT_STORAGE_KEY = "mcsr-analytics.category";
 const TAB_STORAGE_KEY = "mcsr-analytics.tab";
+
+function nextDayIso(dateIso: string): string {
+  const d = new Date(`${dateIso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return dateIso;
+  d.setDate(d.getDate() + 1);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
 
 export function App() {
   const { serverDisconnected } = useServerSession();
@@ -26,12 +42,17 @@ export function App() {
     return "activity";
   });
 
-  // Global filter state
+  // Global range filter state (Date / Run Count / PB)
+  const [rangeMode, setRangeMode] = useState<RangeMode>("date");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
+  const [recentRuns, setRecentRuns] = useState<number | null>(300);
+  const [categoryPbs, setCategoryPbs] = useState<PbMilestone[]>([]);
+  const [pbFromIndex, setPbFromIndex] = useState<number | null>(null);
+  const [pbToIndex, setPbToIndex] = useState<number | null>(null);
+
   const [granularity, setGranularity] = useState<Granularity>("daily");
   const [showPbMarkers, setShowPbMarkers] = useState(true);
-  const [showMovingAvg, setShowMovingAvg] = useState(true);
   const [showDataZoom, setShowDataZoom] = useState(true);
 
   const [currentPbLabel, setCurrentPbLabel] = useState<string | null>(null);
@@ -84,7 +105,34 @@ export function App() {
       localStorage.setItem(CAT_STORAGE_KEY, selectedCategoryId);
     }
     setCurrentPbLabel(null);
+    setPbFromIndex(null);
+    setPbToIndex(null);
   }, [selectedCategoryId]);
+
+  // Load PB milestones for active category (powers the PB range mode)
+  useEffect(() => {
+    if (!selectedCategoryId) {
+      setCategoryPbs([]);
+      return;
+    }
+    let cancelled = false;
+    fetchCategoryPbs(selectedCategoryId)
+      .then((list) => {
+        if (cancelled) return;
+        setCategoryPbs(list);
+        setPbFromIndex((prev) => {
+          if (prev !== null && prev < list.length) return prev;
+          return list.length > 0 ? list.length - 1 : null;
+        });
+        setPbToIndex((prev) => (prev !== null && prev < list.length ? prev : null));
+      })
+      .catch(() => {
+        if (!cancelled) setCategoryPbs([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCategoryId, refreshNonce]);
 
   useEffect(() => {
     localStorage.setItem(TAB_STORAGE_KEY, activeTab);
@@ -120,6 +168,45 @@ export function App() {
     }, autoRefreshMin * 60 * 1000);
     return () => window.clearInterval(id);
   }, [autoRefreshMin, handleSync]);
+
+  // Resolve unified range filter passed to all 3 views
+  const activeRangeFilter = useMemo<ActiveRangeFilter>(() => {
+    if (rangeMode === "date") {
+      return {
+        startDate: fromDate || undefined,
+        endDate: toDate || undefined,
+      };
+    }
+    if (rangeMode === "count") {
+      return {
+        recentRuns: recentRuns ?? undefined,
+      };
+    }
+    // PB mode: filter strictly by world_num when available, plus date bounds for Activity/Logs
+    const fromPb = pbFromIndex !== null ? categoryPbs[pbFromIndex] : undefined;
+    const toPb = pbToIndex !== null ? categoryPbs[pbToIndex] : undefined;
+    const filter: ActiveRangeFilter = {};
+    if (fromPb) {
+      if (fromPb.world_num !== null) {
+        filter.minWorldNum = fromPb.world_num + 1;
+      }
+      if (fromPb.date) {
+        // When selecting "after latest PB", start Activity/Log window from next day if world_num is set,
+        // or same day if another PB is on the same day.
+        filter.startDate =
+          toPb && toPb.date === fromPb.date ? fromPb.date : nextDayIso(fromPb.date);
+      }
+    }
+    if (toPb) {
+      if (toPb.world_num !== null) {
+        filter.maxWorldNum = toPb.world_num;
+      }
+      if (toPb.date) {
+        filter.endDate = toPb.date;
+      }
+    }
+    return filter;
+  }, [rangeMode, fromDate, toDate, recentRuns, pbFromIndex, pbToIndex, categoryPbs]);
 
   const selectedCategory =
     categories.find((c) => c.id === selectedCategoryId) ?? null;
@@ -163,19 +250,34 @@ export function App() {
 
         {selectedCategory && (
           <GlobalFilters
+            rangeMode={rangeMode}
+            onChangeRangeMode={(nextMode) => {
+              setRangeMode(nextMode);
+              if (nextMode === "pb" && pbFromIndex === null && categoryPbs.length > 0) {
+                setPbFromIndex(categoryPbs.length - 1);
+                setPbToIndex(null);
+              }
+            }}
             from={fromDate}
             to={toDate}
-            onChangeRange={(f, t) => {
+            onChangeDateRange={(f, t) => {
               setFromDate(f);
               setToDate(t);
+            }}
+            recentRuns={recentRuns}
+            onChangeRecentRuns={setRecentRuns}
+            pbs={categoryPbs}
+            pbFromIndex={pbFromIndex}
+            pbToIndex={pbToIndex}
+            onChangePbRange={(fIdx, tIdx) => {
+              setPbFromIndex(fIdx);
+              setPbToIndex(tIdx);
             }}
             showGranularity={activeTab === "activity"}
             granularity={granularity}
             onChangeGranularity={setGranularity}
             showPbMarkers={showPbMarkers}
             onTogglePbMarkers={() => setShowPbMarkers((v) => !v)}
-            showMovingAvg={showMovingAvg}
-            onToggleMovingAvg={() => setShowMovingAvg((v) => !v)}
           />
         )}
 
@@ -199,11 +301,9 @@ export function App() {
         ) : activeTab === "activity" ? (
           <ActivityView
             category={selectedCategory}
-            from={fromDate}
-            to={toDate}
+            rangeFilter={activeRangeFilter}
             granularity={granularity}
             showPbMarkers={showPbMarkers}
-            showMovingAvg={showMovingAvg}
             showDataZoom={showDataZoom}
             refreshNonce={refreshNonce}
             onCurrentPbResolved={setCurrentPbLabel}
@@ -211,16 +311,14 @@ export function App() {
         ) : activeTab === "run_reach" ? (
           <RunReachView
             category={selectedCategory}
-            from={fromDate}
-            to={toDate}
+            rangeFilter={activeRangeFilter}
             refreshNonce={refreshNonce}
             onCurrentPbResolved={setCurrentPbLabel}
           />
         ) : (
           <TargetSplitsView
             category={selectedCategory}
-            from={fromDate}
-            to={toDate}
+            rangeFilter={activeRangeFilter}
             refreshNonce={refreshNonce}
             onCurrentPbResolved={setCurrentPbLabel}
           />

@@ -184,10 +184,31 @@ export interface RunsReport {
 
 export type PolicyMode = "best-real" | "sweet-98" | "sweet-95" | "bellman-opt";
 
+export type RangeMode = "date" | "count" | "pb";
+
+export interface PbMilestone {
+  world_num: number | null;
+  date: string;
+  time_sec: number;
+  time_label: string;
+  source: "run" | "archive";
+}
+
+export interface ActiveRangeFilter {
+  startDate?: string;
+  endDate?: string;
+  recentRuns?: number;
+  minWorldNum?: number;
+  maxWorldNum?: number;
+}
+
 export interface TargetSplitsRequest {
   target_sec?: number | null;
   start_date?: string | null;
   end_date?: string | null;
+  recent_runs?: number | null;
+  min_world_num?: number | null;
+  max_world_num?: number | null;
   mode?: PolicyMode;
   end_clear_rate?: number | null;
   end_max_sec?: number | null;

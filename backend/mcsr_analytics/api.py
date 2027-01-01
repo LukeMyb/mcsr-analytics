@@ -28,7 +28,7 @@ from mcsr_analytics.config import (
     update_category,
 )
 from mcsr_analytics.db import get_connection, init_db, purge_category_data
-from mcsr_analytics.parsers.common import STAGE_ORDER
+from mcsr_analytics.parsers.common import STAGE_ORDER, fmt_mmss
 from mcsr_analytics.services.activity import get_activity_report
 from mcsr_analytics.services.run_reach import get_runs_report
 from mcsr_analytics.services.sync import sync_categories
@@ -52,6 +52,9 @@ class TargetSplitsRequest(BaseModel):
     target_sec: int | None = Field(default=None, ge=30, le=7200)
     start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    recent_runs: int | None = Field(default=None, ge=1, le=100000)
+    min_world_num: int | None = Field(default=None, ge=0)
+    max_world_num: int | None = Field(default=None, ge=0)
     mode: PolicyMode = "best-real"
     end_clear_rate: float | None = Field(default=None, ge=0.05, le=1.0)
     end_max_sec: int | None = Field(default=None, ge=15, le=1800)
@@ -311,12 +314,74 @@ def create_app(
         finally:
             sync_lock.release()
 
+    @app.get("/api/categories/{category_id}/pbs")
+    def get_category_pbs(category_id: str) -> list[dict[str, Any]]:
+        cfg = _get_cfg()
+        cat = cfg.get_category(category_id)
+        if cat is None:
+            raise HTTPException(
+                status_code=404, detail=f"Category '{category_id}' not found"
+            )
+        db_path = Path(cfg.app.db_path)
+        init_db(db_path)
+        with get_connection(db_path) as conn:
+            run_pbs = conn.execute(
+                "SELECT world_num, date_only, duration_sec "
+                "FROM category_runs WHERE category_id = ? AND is_pb = 1 "
+                "ORDER BY world_num",
+                (cat.id,),
+            ).fetchall()
+            arch_pbs = conn.execute(
+                "SELECT world_num, date, time_sec, time_label "
+                "FROM category_pbs WHERE category_id = ? "
+                "ORDER BY date, time_sec DESC",
+                (cat.id,),
+            ).fetchall()
+
+        merged: list[dict[str, Any]] = []
+        seen_worlds: set[int] = set()
+        for r in run_pbs:
+            wnum = int(r["world_num"])
+            seen_worlds.add(wnum)
+            dur = round(float(r["duration_sec"]))
+            merged.append(
+                {
+                    "world_num": wnum,
+                    "date": str(r["date_only"] or ""),
+                    "time_sec": dur,
+                    "time_label": fmt_mmss(dur),
+                    "source": "run",
+                }
+            )
+        for a in arch_pbs:
+            wnum_raw = a["world_num"]
+            if wnum_raw is not None and int(wnum_raw) in seen_worlds:
+                continue
+            merged.append(
+                {
+                    "world_num": int(wnum_raw) if wnum_raw is not None else None,
+                    "date": str(a["date"]),
+                    "time_sec": int(a["time_sec"]),
+                    "time_label": str(a["time_label"]),
+                    "source": "archive",
+                }
+            )
+        merged.sort(
+            key=lambda p: (
+                p["date"] or "9999-99-99",
+                p["world_num"] if p["world_num"] is not None else -1,
+                -p["time_sec"],
+            )
+        )
+        return merged
+
     @app.get("/api/categories/{category_id}/activity")
     def get_category_activity(
         category_id: str,
         start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
         end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
         granularity: Literal["daily", "weekly", "monthly"] = Query(default="daily"),
+        recent_runs: int | None = Query(default=None, ge=1, le=100000),
     ) -> dict[str, Any]:
         cfg = _get_cfg()
         cat = cfg.get_category(category_id)
@@ -333,6 +398,7 @@ def create_app(
                 start_date=start_date,
                 end_date=end_date,
                 granularity=granularity,
+                recent_runs=recent_runs,
             )
 
     @app.get("/api/categories/{category_id}/runs")
@@ -341,6 +407,9 @@ def create_app(
         min_stage: str | None = Query(default=None),
         start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
         end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+        recent_runs: int | None = Query(default=None, ge=1, le=100000),
+        min_world_num: int | None = Query(default=None, ge=0),
+        max_world_num: int | None = Query(default=None, ge=0),
     ) -> dict[str, Any]:
         cfg = _get_cfg()
         cat = cfg.get_category(category_id)
@@ -362,6 +431,9 @@ def create_app(
                 min_stage=min_stage,
                 start_date=start_date,
                 end_date=end_date,
+                recent_runs=recent_runs,
+                min_world_num=min_world_num,
+                max_world_num=max_world_num,
             )
 
     @app.post("/api/categories/{category_id}/target-splits")
@@ -385,6 +457,9 @@ def create_app(
                 target_sec=payload.target_sec,
                 start_date=payload.start_date,
                 end_date=payload.end_date,
+                recent_runs=payload.recent_runs,
+                min_world_num=payload.min_world_num,
+                max_world_num=payload.max_world_num,
                 mode=payload.mode,
                 end_clear_rate=payload.end_clear_rate,
                 end_max_sec=payload.end_max_sec,

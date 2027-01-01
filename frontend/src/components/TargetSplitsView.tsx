@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { fetchTargetSplits } from "../api/client";
 import type {
+  ActiveRangeFilter,
   Category,
   PolicyMode,
   TargetSplitsReport,
@@ -26,8 +27,7 @@ import { EChart } from "./EChart";
 
 interface TargetSplitsViewProps {
   readonly category: Category;
-  readonly from: string;
-  readonly to: string;
+  readonly rangeFilter: ActiveRangeFilter;
   readonly refreshNonce: number;
   readonly onCurrentPbResolved?: (pbLabel: string | null) => void;
 }
@@ -121,8 +121,7 @@ function InfoTip({ text }: { readonly text: string }) {
 
 export function TargetSplitsView({
   category,
-  from,
-  to,
+  rangeFilter,
   refreshNonce,
   onCurrentPbResolved,
 }: TargetSplitsViewProps) {
@@ -198,8 +197,11 @@ export function TargetSplitsView({
 
       return {
         target_sec: targetSec,
-        start_date: from || null,
-        end_date: to || null,
+        start_date: rangeFilter.startDate ?? null,
+        end_date: rangeFilter.endDate ?? null,
+        recent_runs: rangeFilter.recentRuns ?? null,
+        min_world_num: rangeFilter.minWorldNum ?? null,
+        max_world_num: rangeFilter.maxWorldNum ?? null,
         mode,
         end_clear_rate: endClearRate,
         end_max_sec: endMaxSec,
@@ -213,8 +215,11 @@ export function TargetSplitsView({
       zeroCycleOnly,
       endMaxSecInput,
       netherCostInput,
-      from,
-      to,
+      rangeFilter.startDate,
+      rangeFilter.endDate,
+      rangeFilter.recentRuns,
+      rangeFilter.minWorldNum,
+      rangeFilter.maxWorldNum,
       mode,
       customDraft,
     ]
@@ -251,11 +256,21 @@ export function TargetSplitsView({
     [buildRequestPayload, category.id, onCurrentPbResolved]
   );
 
-  // Auto-calculate on category / global date range / mode / sync change
+  // Auto-calculate on category / global range / mode / sync change
   useEffect(() => {
     void runCalculate(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [category.id, from, to, mode, zeroCycleOnly, refreshNonce]);
+  }, [
+    category.id,
+    rangeFilter.startDate,
+    rangeFilter.endDate,
+    rangeFilter.recentRuns,
+    rangeFilter.minWorldNum,
+    rangeFilter.maxWorldNum,
+    mode,
+    zeroCycleOnly,
+    refreshNonce,
+  ]);
 
   const adjustCustomSplit = (key: string, deltaSec: number) => {
     const maxSec = report?.target_sec ?? 3600;

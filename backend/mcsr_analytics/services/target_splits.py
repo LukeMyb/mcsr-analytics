@@ -304,6 +304,9 @@ def calculate_target_splits(
     target_sec: int | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
+    recent_runs: int | None = None,
+    min_world_num: int | None = None,
+    max_world_num: int | None = None,
     mode: PolicyMode = "best-real",
     end_clear_rate: float | None = None,
     end_max_sec: int | None = None,
@@ -363,7 +366,11 @@ def calculate_target_splits(
         for r in all_runs
         if (not start_date or r["date_only"] >= start_date)
         and (not end_date or r["date_only"] <= end_date)
+        and (min_world_num is None or r["world_num"] >= min_world_num)
+        and (max_world_num is None or r["world_num"] <= max_world_num)
     ]
+    if recent_runs is not None and recent_runs > 0 and len(filtered_runs) > recent_runs:
+        filtered_runs = filtered_runs[-recent_runs:]
     nether_runs = [r for r in filtered_runs if "nether_in" in r["splits"]]
 
     if len(nether_runs) < 3:
@@ -381,14 +388,22 @@ def calculate_target_splits(
         }
 
     # 2. Active play time & Nether generation cost from log_files
+    run_dates = [r["date_only"] for r in nether_runs if r["date_only"]]
+    log_start = start_date
+    log_end = end_date
+    if (recent_runs is not None or min_world_num is not None) and not log_start and run_dates:
+        log_start = min(run_dates)
+    if (recent_runs is not None or max_world_num is not None) and not log_end and run_dates:
+        log_end = max(run_dates)
+
     lf_clauses = ["category_id = ?"]
     lf_params: list[Any] = [cat_id]
-    if start_date:
+    if log_start:
         lf_clauses.append("file_date >= ?")
-        lf_params.append(start_date)
-    if end_date:
+        lf_params.append(log_start)
+    if log_end:
         lf_clauses.append("file_date <= ?")
-        lf_params.append(end_date)
+        lf_params.append(log_end)
 
     lf_row = conn.execute(
         f"SELECT COUNT(*) AS cnt, COALESCE(SUM(active_sec), 0) AS tot_active, "

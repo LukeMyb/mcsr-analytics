@@ -9,12 +9,17 @@ import {
   Trophy,
 } from "lucide-react";
 import { fetchRuns } from "../api/client";
-import type { Category, RunItem, RunsReport, StageMeta } from "../api/types";
+import type {
+  ActiveRangeFilter,
+  Category,
+  RunItem,
+  RunsReport,
+  StageMeta,
+} from "../api/types";
 
 interface RunReachViewProps {
   readonly category: Category;
-  readonly from: string;
-  readonly to: string;
+  readonly rangeFilter: ActiveRangeFilter;
   readonly refreshNonce: number;
   readonly onCurrentPbResolved?: (pbLabel: string | null) => void;
 }
@@ -151,8 +156,7 @@ function computeSpanOptions(totalWorlds: number): Array<{ label: string; value: 
 
 export function RunReachView({
   category,
-  from,
-  to,
+  rangeFilter,
   refreshNonce,
   onCurrentPbResolved,
 }: RunReachViewProps) {
@@ -190,8 +194,11 @@ export function RunReachView({
     setError(null);
 
     fetchRuns(category.id, {
-      startDate: from || undefined,
-      endDate: to || undefined,
+      startDate: rangeFilter.startDate,
+      endDate: rangeFilter.endDate,
+      recentRuns: rangeFilter.recentRuns,
+      minWorldNum: rangeFilter.minWorldNum,
+      maxWorldNum: rangeFilter.maxWorldNum,
     })
       .then((res) => {
         if (cancelled) return;
@@ -217,7 +224,16 @@ export function RunReachView({
     return () => {
       cancelled = true;
     };
-  }, [category.id, from, to, refreshNonce, onCurrentPbResolved]);
+  }, [
+    category.id,
+    rangeFilter.startDate,
+    rangeFilter.endDate,
+    rangeFilter.recentRuns,
+    rangeFilter.minWorldNum,
+    rangeFilter.maxWorldNum,
+    refreshNonce,
+    onCurrentPbResolved,
+  ]);
 
   const stageMetaMap = useMemo<Record<string, StageMeta>>(() => {
     const map: Record<string, StageMeta> = {};
@@ -310,7 +326,21 @@ export function RunReachView({
   // Default to latest page when data or pagination parameters change
   useEffect(() => {
     setPage(subTab === "table" ? 0 : Math.max(0, totalPages - 1));
-  }, [subTab, minStage, detailPageSize, worldSpan, tablePageSize, sortOrder, category.id, from, to, totalPages]);
+  }, [
+    subTab,
+    minStage,
+    detailPageSize,
+    worldSpan,
+    tablePageSize,
+    sortOrder,
+    category.id,
+    rangeFilter.startDate,
+    rangeFilter.endDate,
+    rangeFilter.recentRuns,
+    rangeFilter.minWorldNum,
+    rangeFilter.maxWorldNum,
+    totalPages,
+  ]);
 
   const safePage = Math.min(Math.max(0, page), totalPages - 1);
 
