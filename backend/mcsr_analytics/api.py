@@ -308,8 +308,13 @@ def create_app(
                 end_date=end_date,
             )
 
-    # Optional static frontend serving when built (Phase 6)
-    dist_dir = Path(frontend_dist) if frontend_dist else Path("frontend/dist")
+    # Optional static frontend serving when built
+    if frontend_dist is not None:
+        dist_dir = Path(frontend_dist)
+    else:
+        cwd_dist = Path("frontend/dist")
+        repo_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+        dist_dir = cwd_dist if (cwd_dist / "index.html").is_file() else repo_dist
     index_html = dist_dir / "index.html"
     if index_html.is_file():
         assets_dir = dist_dir / "assets"

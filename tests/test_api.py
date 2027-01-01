@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from mcsr_analytics.api import create_app
+from mcsr_analytics.cli import build_parser
 from mcsr_analytics.config import AppSettings, CategoryConfig, McsrConfig, save_config
 
 
@@ -155,3 +156,13 @@ def test_api_category_crud_and_path_validation(tmp_path: Path) -> None:
     assert r_del.status_code == 200
     assert client.delete("/api/categories/custom_cat").status_code == 404
     assert [c["id"] for c in client.get("/api/categories").json()] == ["rsg"]
+
+
+def test_cli_serve_open_flag() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["serve", "--open", "--sync-on-start", "--port", "8123"])
+    assert args.command == "serve"
+    assert args.open_browser is True
+    assert args.sync_on_start is True
+    assert args.port == 8123
+

@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
 from pathlib import Path
 
 import uvicorn
@@ -151,11 +156,29 @@ def cmd_sync(
     return 0
 
 
+def _is_server_healthy(url: str, timeout: float = 0.5) -> bool:
+    try:
+        with urllib.request.urlopen(f"{url}/api/health", timeout=timeout) as resp:
+            return int(resp.status) == 200
+    except (OSError, urllib.error.URLError):
+        return False
+
+
+def _open_browser_when_ready(url: str, timeout_sec: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if _is_server_healthy(url, timeout=0.5):
+            webbrowser.open(url)
+            return
+        time.sleep(0.25)
+
+
 def cmd_serve(
     config_path: Path | None,
     host: str | None,
     port: int | None,
     sync_on_start: bool,
+    open_browser: bool,
 ) -> int:
     cfg_file = resolve_config_path(config_path)
     try:
@@ -164,16 +187,32 @@ def cmd_serve(
         print(f"[ERROR] Failed to load config ({cfg_file}): {exc}", file=sys.stderr)
         return 1
 
+    bind_host = host or cfg.app.host
+    bind_port = port or cfg.app.port
+    browser_host = "127.0.0.1" if bind_host in ("0.0.0.0", "::") else bind_host
+    url = f"http://{browser_host}:{bind_port}"
+
+    if _is_server_healthy(url, timeout=0.6):
+        print(f"MCSR Analytics is already running at {url}")
+        if open_browser:
+            webbrowser.open(url)
+            print("Opened existing instance in your default browser.")
+        return 0
+
     init_db(Path(cfg.app.db_path))
     if sync_on_start:
         print("Running incremental sync on startup...")
         res = sync_categories(cfg)
         print(f"Startup sync finished in {res['elapsed_sec']:.2f}s.")
 
-    bind_host = host or cfg.app.host
-    bind_port = port or cfg.app.port
     app = create_app(config_path=cfg_file)
-    print(f"Starting MCSR Analytics server at http://{bind_host}:{bind_port}")
+    print(f"Starting MCSR Analytics server at {url}")
+    if open_browser:
+        threading.Thread(
+            target=_open_browser_when_ready,
+            args=(url,),
+            daemon=True,
+        ).start()
     uvicorn.run(app, host=bind_host, port=bind_port)
     return 0
 
@@ -229,6 +268,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run incremental sync before starting the server",
     )
+    p_serve.add_argument(
+        "--open",
+        dest="open_browser",
+        action="store_true",
+        help="Open the app in the default browser once ready (or reuse running instance)",
+    )
 
     return parser
 
@@ -243,7 +288,13 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(cmd_sync(args.config, args.categories, args.full))
     if args.command == "serve":
         raise SystemExit(
-            cmd_serve(args.config, args.host, args.port, args.sync_on_start)
+            cmd_serve(
+                args.config,
+                args.host,
+                args.port,
+                args.sync_on_start,
+                args.open_browser,
+            )
         )
 
     parser.print_help()
