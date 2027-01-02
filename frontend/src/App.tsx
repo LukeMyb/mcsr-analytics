@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw, X } from "lucide-react";
 import {
   fetchAppConfig,
   fetchCategories,
@@ -21,6 +20,7 @@ import { GlobalFilters } from "./components/GlobalFilters";
 import { Header, type ActiveTab } from "./components/Header";
 import { RunReachView } from "./components/RunReachView";
 import { SettingsDrawer } from "./components/SettingsDrawer";
+import { StatusToast, type ToastMessage } from "./components/StatusToast";
 import { TargetSplitsView } from "./components/TargetSplitsView";
 import { useServerSession } from "./hooks/useServerSession";
 import {
@@ -147,9 +147,8 @@ export function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [banner, setBanner] = useState<{ msg: string; isError: boolean } | null>(
-    null
-  );
+  const [banner, setBanner] = useState<ToastMessage | null>(null);
+  const toastSeqRef = useRef(0);
   const exportContainerRef = useRef<HTMLDivElement | null>(null);
   const exportDataRef = useRef<ExportViewData | null>(null);
 
@@ -158,7 +157,12 @@ export function App() {
   }, []);
 
   const notify = useCallback((msg: string, isError = false) => {
-    setBanner({ msg, isError });
+    toastSeqRef.current += 1;
+    setBanner({ id: toastSeqRef.current, msg, isError });
+  }, []);
+
+  const dismissBanner = useCallback(() => {
+    setBanner(null);
   }, []);
 
   const loadCategories = useCallback(
@@ -484,35 +488,6 @@ export function App() {
       />
 
       <main className="mx-auto max-w-7xl space-y-4 px-3 py-4 sm:px-4 sm:py-5">
-        {bgSyncing && (
-          <div className="flex items-center gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-200">
-            <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
-            <span>
-              起動時のデータを同期しています... 完了後に自動で最新の状態に更新されます
-            </span>
-          </div>
-        )}
-
-        {banner && (
-          <div
-            className={`flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2 text-xs ${
-              banner.isError
-                ? "border-rose-500/40 bg-rose-500/10 text-rose-200"
-                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
-            }`}
-          >
-            <span>{banner.msg}</span>
-            <button
-              type="button"
-              aria-label="通知を閉じる"
-              onClick={() => setBanner(null)}
-              className="rounded p-0.5 text-current opacity-70 hover:opacity-100"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
         {selectedCategory && (
           <GlobalFilters
             rangeMode={rangeMode}
@@ -655,6 +630,12 @@ export function App() {
           setSettingsOpen(false);
           void handleSync(true);
         }}
+      />
+
+      <StatusToast
+        bgSyncing={bgSyncing}
+        toast={banner}
+        onDismiss={dismissBanner}
       />
 
       {serverDisconnected && (
