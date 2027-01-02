@@ -16,6 +16,7 @@ def _make_record_json(
     *,
     world_name: str,
     date_iso: str,
+    mc_version: str = "1.16.1",
     is_hardcore: bool = False,
     run_type: str = "random_seed",
     is_completed: bool = False,
@@ -24,7 +25,7 @@ def _make_record_json(
 ) -> str:
     dt = datetime.fromisoformat(f"{date_iso}T12:00:00")
     payload = {
-        "mc_version": "1.16.1",
+        "mc_version": mc_version,
         "world_name": world_name,
         "is_hardcore": is_hardcore,
         "run_type": run_type,
@@ -516,3 +517,123 @@ def test_latest_log_overwrite_without_rotation_is_archived(tmp_path: Path) -> No
     assert s3["categories"][0]["activity"]["total_resets"] == 5
     # Normal rotation must NOT create an extra archived latest snapshot
     assert s3["categories"][0]["logs"]["archived_files"] == 1
+
+
+def test_scan_pb_archives_versioned_prefix_hours_and_unzipped_world(tmp_path: Path) -> None:
+    from mcsr_analytics.parsers.pb_archives import scan_pb_archives
+
+    pb_dir = tmp_path / "archives" / "1.15.2" / "rsg"
+    (pb_dir / "rsg-1.15.2_1h24m39s_2026-12-25").mkdir(parents=True)
+    d2 = pb_dir / "rsg-1.15.2_44m09s_2026-12-26" / "submit"
+    d2.mkdir(parents=True)
+    (d2 / "Random Speedrun #2419.zip").write_bytes(b"zip")
+    d3 = pb_dir / "rsg-1.15.2_32m42s_2026-12-28"
+    (d3 / "choke").mkdir(parents=True)
+    (d3 / "choke" / "Random Speedrun #9999.zip").write_bytes(b"zip")
+    (d3 / "submit" / "Random Speedrun #4517").mkdir(parents=True)
+
+    pbs = scan_pb_archives(pb_dir)
+    assert [(p["date"], p["time_str"], p["time_label"], p["time_sec"], p["world_num"]) for p in pbs] == [
+        ("2026-12-25", "1h24m39s", "1:24:39", 5079, None),
+        ("2026-12-26", "44m09s", "44:09", 2649, 2419),
+        ("2026-12-28", "32m42s", "32:42", 1962, 4517),
+    ]
+
+
+def test_activity_pb_fallback_without_archive_and_merge_dedup(tmp_path: Path) -> None:
+    inst = tmp_path / "instances" / "rsg1152" / ".minecraft"
+    records_dir = tmp_path / "records"
+    (inst / "logs").mkdir(parents=True)
+    records_dir.mkdir(parents=True)
+
+    with gzip.open(inst / "logs" / "2026-12-25-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(
+            '[22:00:00] [Render thread/INFO]: Creating "Random Speedrun #1836"\n'
+            "[22:00:05] [Server thread #1/INFO]: TestPlayer joined the game\n"
+        )
+    with gzip.open(inst / "logs" / "2026-12-26-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(
+            '[01:00:00] [Render thread/INFO]: Creating "Random Speedrun #2419"\n'
+            "[01:00:05] [Server thread #1/INFO]: TestPlayer joined the game\n"
+        )
+
+    (records_dir / "w1836.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #1836",
+            date_iso="2026-12-25",
+            mc_version="1.15.2",
+            is_completed=True,
+            final_igt_ms=5_079_140,
+            timelines=[{"name": "enter_nether", "igt": 180_000}],
+        ),
+        encoding="utf-8",
+    )
+    (records_dir / "w2419.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #2419",
+            date_iso="2026-12-26",
+            mc_version="1.15.2",
+            is_completed=True,
+            final_igt_ms=2_649_550,
+            timelines=[{"name": "enter_nether", "igt": 150_000}],
+        ),
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "data" / "cache.db"
+    cat = CategoryConfig(
+        id="rsg-1.15.2",
+        label="RSG(1.15.2)",
+        instance_dir=str(inst),
+        pb_archive_dir=None,
+        mc_version="1.15.2",
+        world_prefix="Random Speedrun",
+        uses_seedqueue=True,
+        records_filter_mode="log_matched",
+    )
+    cfg = McsrConfig(
+        app=AppSettings(
+            player_name="TestPlayer",
+            global_records_dir=str(records_dir),
+            db_path=str(db_path),
+        ),
+        categories=[cat],
+    )
+
+    # 1. Without any PB archive directory, PBs fall back to category_runs
+    s1 = sync_categories(cfg)
+    assert s1["categories"][0]["activity"]["pb_count"] == 2
+    with get_connection(db_path) as conn:
+        act = get_activity_report(conn, cat)
+    assert [(p["date"], p["time_label"], p["world_num"], p["source"]) for p in act["pbs"]] == [
+        ("2026-12-25", "1:24:39", 1836, "run"),
+        ("2026-12-26", "44:09", 2419, "run"),
+    ]
+    assert act["summary"]["current_pb"]["time_label"] == "44:09"
+    assert [r["pbs"][0]["time_label"] for r in act["records"] if r["pbs"]] == ["1:24:39", "44:09"]
+
+    # 2. Partial archive: dedupes #1836 (even when archive lacks world_num), enriches world_num,
+    #    keeps unarchived #2419 as run fallback
+    pb_dir = tmp_path / "archives" / "1.15.2" / "rsg"
+    (pb_dir / "rsg-1.15.2_1h24m39s_2026-12-25").mkdir(parents=True)
+    cat_with_arch = cat.model_copy(update={"pb_archive_dir": str(pb_dir)})
+    cfg_with_arch = McsrConfig(app=cfg.app, categories=[cat_with_arch])
+    s2 = sync_categories(cfg_with_arch)
+    assert s2["categories"][0]["activity"]["pb_count"] == 2
+    with get_connection(db_path) as conn:
+        act2 = get_activity_report(conn, cat_with_arch)
+    assert [(p["date"], p["time_label"], p["world_num"], p["source"]) for p in act2["pbs"]] == [
+        ("2026-12-25", "1:24:39", 1836, "archive"),
+        ("2026-12-26", "44:09", 2419, "run"),
+    ]
+
+    # 3. Faster earlier archive PB suppresses slower pseudo-PB runs
+    (pb_dir / "rsg-1.15.2_20m00s_2026-12-20").mkdir(parents=True)
+    s3 = sync_categories(cfg_with_arch)
+    assert s3["categories"][0]["activity"]["pb_count"] == 2
+    with get_connection(db_path) as conn:
+        act3 = get_activity_report(conn, cat_with_arch)
+    assert [(p["date"], p["time_label"], p["source"]) for p in act3["pbs"]] == [
+        ("2026-12-20", "20:00", "archive"),
+        ("2026-12-25", "1:24:39", "archive"),
+    ]

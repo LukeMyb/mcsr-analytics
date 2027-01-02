@@ -33,8 +33,11 @@ from mcsr_analytics.db import (
     migrate_category_id,
     purge_category_data,
 )
-from mcsr_analytics.parsers.common import STAGE_ORDER, fmt_mmss
-from mcsr_analytics.services.activity import get_activity_report
+from mcsr_analytics.parsers.common import STAGE_ORDER
+from mcsr_analytics.services.activity import (
+    get_activity_report,
+    load_merged_category_pbs,
+)
 from mcsr_analytics.services.clipboard import copy_png_to_system_clipboard, is_png_bytes
 from mcsr_analytics.services.export_storage import (
     ExportFormat,
@@ -368,55 +371,17 @@ def create_app(
         db_path = Path(cfg.app.db_path)
         init_db(db_path)
         with get_connection(db_path) as conn:
-            run_pbs = conn.execute(
-                "SELECT world_num, date_only, duration_sec "
-                "FROM category_runs WHERE category_id = ? AND is_pb = 1 "
-                "ORDER BY world_num",
-                (cat.id,),
-            ).fetchall()
-            arch_pbs = conn.execute(
-                "SELECT world_num, date, time_sec, time_label "
-                "FROM category_pbs WHERE category_id = ? "
-                "ORDER BY date, time_sec DESC",
-                (cat.id,),
-            ).fetchall()
-
-        merged: list[dict[str, Any]] = []
-        seen_worlds: set[int] = set()
-        for r in run_pbs:
-            wnum = int(r["world_num"])
-            seen_worlds.add(wnum)
-            dur = round(float(r["duration_sec"]))
-            merged.append(
-                {
-                    "world_num": wnum,
-                    "date": str(r["date_only"] or ""),
-                    "time_sec": dur,
-                    "time_label": fmt_mmss(dur),
-                    "source": "run",
-                }
-            )
-        for a in arch_pbs:
-            wnum_raw = a["world_num"]
-            if wnum_raw is not None and int(wnum_raw) in seen_worlds:
-                continue
-            merged.append(
-                {
-                    "world_num": int(wnum_raw) if wnum_raw is not None else None,
-                    "date": str(a["date"]),
-                    "time_sec": int(a["time_sec"]),
-                    "time_label": str(a["time_label"]),
-                    "source": "archive",
-                }
-            )
-        merged.sort(
-            key=lambda p: (
-                p["date"] or "9999-99-99",
-                p["world_num"] if p["world_num"] is not None else -1,
-                -p["time_sec"],
-            )
-        )
-        return merged
+            merged = load_merged_category_pbs(conn, cat.id)
+        return [
+            {
+                "world_num": p["world_num"],
+                "date": p["date"],
+                "time_sec": p["time_sec"],
+                "time_label": p["time_label"],
+                "source": p["source"],
+            }
+            for p in merged
+        ]
 
     @app.get("/api/categories/{category_id}/activity")
     def get_category_activity(

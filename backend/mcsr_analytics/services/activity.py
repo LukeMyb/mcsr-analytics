@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import sqlite3
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -9,8 +10,105 @@ from typing import Any
 
 from mcsr_analytics.config import CategoryConfig
 from mcsr_analytics.parsers.logs import _sort_key_filename
-from mcsr_analytics.parsers.pb_archives import scan_pb_archives
+from mcsr_analytics.parsers.pb_archives import format_pb_time, scan_pb_archives
 from mcsr_analytics.services.pb_choke import detect_pb_chokes
+
+
+def load_merged_category_pbs(
+    conn: sqlite3.Connection, category_id: str
+) -> list[dict[str, Any]]:
+    """Load category PBs from PB archives with chronological fallback to category_runs.
+
+    Archive PBs (``category_pbs``) take precedence when matching a run PB by
+    ``world_num`` or by same date within +-2 seconds; any missing ``world_num``
+    on the archive entry is enriched from the matching run. Unarchived run PBs
+    (``category_runs.is_pb = 1``) are included unless a faster archive PB
+    already existed chronologically prior to that run.
+    """
+    arch_rows = conn.execute(
+        "SELECT dir_name, date, time_str, time_label, time_sec, world_num "
+        "FROM category_pbs WHERE category_id = ? ORDER BY date, time_sec DESC",
+        (category_id,),
+    ).fetchall()
+
+    archive_pbs: list[dict[str, Any]] = [
+        {
+            "dir_name": str(p["dir_name"]),
+            "date": str(p["date"]),
+            "time_str": str(p["time_str"]),
+            "time_label": str(p["time_label"]),
+            "time_sec": int(p["time_sec"]),
+            "world_num": int(p["world_num"]) if p["world_num"] is not None else None,
+            "source": "archive",
+        }
+        for p in arch_rows
+    ]
+
+    run_rows = conn.execute(
+        "SELECT world_num, date_only, duration_sec "
+        "FROM category_runs WHERE category_id = ? AND status = 'clear' AND is_pb = 1 "
+        "ORDER BY date_only, world_num",
+        (category_id,),
+    ).fetchall()
+
+    merged: list[dict[str, Any]] = list(archive_pbs)
+    for r in run_rows:
+        wnum = int(r["world_num"])
+        r_date = str(r["date_only"] or "")
+        run_sec = math.floor(max(0.0, float(r["duration_sec"])))
+
+        matched_arch: dict[str, Any] | None = None
+        for ap in archive_pbs:
+            if ap["world_num"] is not None and ap["world_num"] == wnum:
+                matched_arch = ap
+                break
+        if matched_arch is None and r_date:
+            for ap in archive_pbs:
+                if ap["date"] == r_date and abs(ap["time_sec"] - run_sec) <= 2:
+                    matched_arch = ap
+                    break
+
+        if matched_arch is not None:
+            if matched_arch["world_num"] is None:
+                matched_arch["world_num"] = wnum
+            continue
+
+        # Skip pseudo-PB runs that are slower than an already-recorded earlier archive PB
+        has_faster_prior_archive = False
+        if r_date:
+            for ap in archive_pbs:
+                is_prior = ap["date"] < r_date or (
+                    ap["date"] == r_date
+                    and ap["world_num"] is not None
+                    and ap["world_num"] < wnum
+                )
+                if is_prior and ap["time_sec"] <= run_sec:
+                    has_faster_prior_archive = True
+                    break
+        if has_faster_prior_archive:
+            continue
+
+        time_str, time_label = format_pb_time(run_sec)
+        merged.append(
+            {
+                "dir_name": f"run_{wnum}_{r_date or 'unknown'}",
+                "date": r_date,
+                "time_str": time_str,
+                "time_label": time_label,
+                "time_sec": run_sec,
+                "world_num": wnum,
+                "source": "run",
+            }
+        )
+
+    merged.sort(
+        key=lambda p: (
+            p["date"] or "9999-99-99",
+            -p["time_sec"],
+            p["world_num"] if p["world_num"] is not None else -1,
+        )
+    )
+    return merged
 
 
 def _estimate_legacy_daily_resets(
@@ -387,29 +485,13 @@ def get_activity_report(
         params,
     ).fetchall()
 
-    pb_rows = conn.execute(
-        "SELECT dir_name, date, time_str, time_label, time_sec, world_num "
-        "FROM category_pbs WHERE category_id = ? ORDER BY date, time_sec DESC",
-        (cat_id,),
-    ).fetchall()
+    pbs = load_merged_category_pbs(conn, cat_id)
 
     sync_row = conn.execute(
         "SELECT last_synced_at, log_files_count, hermes_files_count "
         "FROM category_sync_state WHERE category_id = ?",
         (cat_id,),
     ).fetchone()
-
-    pbs = [
-        {
-            "dir_name": str(p["dir_name"]),
-            "date": str(p["date"]),
-            "time_str": str(p["time_str"]),
-            "time_label": str(p["time_label"]),
-            "time_sec": int(p["time_sec"]),
-            "world_num": p["world_num"],
-        }
-        for p in pb_rows
-    ]
 
     chokes_by_world, choke_thresholds = detect_pb_chokes(conn, cat_id)
     pb_chokes: list[dict[str, Any]] = sorted(

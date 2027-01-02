@@ -12,7 +12,10 @@ from mcsr_analytics.db import backup_db_daily, get_connection, init_db
 from mcsr_analytics.parsers.hermes import sync_category_hermes
 from mcsr_analytics.parsers.logs import sync_category_logs
 from mcsr_analytics.parsers.records import sync_global_records
-from mcsr_analytics.services.activity import rebuild_category_activity
+from mcsr_analytics.services.activity import (
+    load_merged_category_pbs,
+    rebuild_category_activity,
+)
 from mcsr_analytics.services.run_reach import rebuild_category_runs
 from mcsr_analytics.services.target_splits import prewarm_default_target_splits
 
@@ -59,6 +62,8 @@ def sync_categories(
             hermes_stats = sync_category_hermes(conn, cat, full_rescan=full_rescan)
             act_stats = rebuild_category_activity(conn, cat)
             run_stats = rebuild_category_runs(conn, cat)
+            merged_pb_count = len(load_merged_category_pbs(conn, cat.id))
+            act_stats["pb_count"] = merged_pb_count
 
             now_iso = datetime.now().isoformat(timespec="seconds")
             conn.execute(

@@ -718,7 +718,7 @@ export function ActivityView({
 
           {!report || report.pbs.length === 0 ? (
             <div className="py-6 text-center text-xs text-slate-500">
-              PB アーカイブが見つかりません。
+              PB 記録が見つかりません。
             </div>
           ) : (
             <div className="overflow-x-auto">
