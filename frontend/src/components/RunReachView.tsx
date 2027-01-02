@@ -792,11 +792,16 @@ export function RunReachView({
         {report && chokeSummary.total > 0 && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5 text-[11px]">
             <div className="flex flex-wrap items-center gap-2 tabular-nums">
-              <span className="inline-flex items-center gap-1 font-semibold text-rose-300">
+              <span className="inline-flex items-center gap-1 font-semibold text-red-300">
                 ✕ PB Choke: {fmtInt(chokeSummary.total)}件
               </span>
-              <span className="text-slate-400">
-                (End {fmtInt(chokeSummary.endCount)} / SH {fmtInt(chokeSummary.shCount)})
+              <span className="inline-flex items-center gap-1.5 text-[10.5px]">
+                <span className="rounded bg-red-500/25 px-1.5 py-0.5 font-semibold text-red-200 ring-1 ring-red-500/55">
+                  End {fmtInt(chokeSummary.endCount)}
+                </span>
+                <span className="rounded bg-rose-300/10 px-1.5 py-0.5 font-medium text-rose-200/90 ring-1 ring-rose-300/35">
+                  SH {fmtInt(chokeSummary.shCount)}
+                </span>
               </span>
               {report.pb_choke_thresholds && (
                 <span
@@ -1160,6 +1165,8 @@ export function RunReachView({
                     const isChokeMarked =
                       showPbChokeMarkers &&
                       Boolean(run.is_pb_choke && run.pb_choke);
+                    const isEndChoke =
+                      isChokeMarked && run.pb_choke?.stage === "end_in";
                     let cx: number;
                     let barW: number;
                     let slotX: number;
@@ -1176,9 +1183,11 @@ export function RunReachView({
                       cx = padL + ((run.world_num - pageData.xMin) / span) * plotW;
                       barW = run.is_pb
                         ? 8
-                        : isChokeMarked
-                          ? Math.max(5.5, Math.min(8, plotW / 160))
-                          : Math.max(3, Math.min(8, plotW / 180));
+                        : isEndChoke
+                          ? Math.max(6, Math.min(8, plotW / 155))
+                          : isChokeMarked
+                            ? Math.max(5, Math.min(7.5, plotW / 165))
+                            : Math.max(3, Math.min(8, plotW / 180));
                       slotW = Math.max(barW + 4, 10);
                       slotX = cx - slotW / 2;
                     }
@@ -1247,12 +1256,25 @@ export function RunReachView({
                                 ? "#fbbf24"
                                 : run.is_pb
                                   ? "#fde047"
-                                  : isChokeMarked
-                                    ? "#fb7185"
-                                    : "#e2e8f0"
+                                  : isEndChoke
+                                    ? "#ef4444"
+                                    : isChokeMarked
+                                      ? "#fda4af"
+                                      : "#e2e8f0"
                             }
                             strokeWidth={
-                              isHighlighted ? 2 : isChokeMarked ? 1.4 : 1.2
+                              isHighlighted
+                                ? 2
+                                : isEndChoke
+                                  ? 1.6
+                                  : isChokeMarked
+                                    ? 1.2
+                                    : 1.2
+                            }
+                            strokeDasharray={
+                              !isHighlighted && !run.is_pb && isChokeMarked && !isEndChoke
+                                ? "3 2"
+                                : undefined
                             }
                           />
                         )}
@@ -1290,16 +1312,17 @@ export function RunReachView({
                           </g>
                         )}
 
-                        {/* PB Choke marker (mm:ss; hover shows sh in / end in) */}
+                        {/* PB Choke marker (mm:ss; intensity differentiates end_in vs sh_in) */}
                         {!run.is_pb && isChokeMarked && run.pb_choke && (
                           <g pointerEvents="none">
                             <text
                               x={cx}
                               y={Math.max(13, topY - 6)}
                               textAnchor="middle"
-                              fill="#fb7185"
+                              fill={isEndChoke ? "#f87171" : "#fecdd3"}
                               fontSize={9.5}
-                              fontWeight={700}
+                              fontWeight={isEndChoke ? 700 : 600}
+                              opacity={isEndChoke ? 1 : 0.88}
                             >
                               ✕ {run.pb_choke.split_label}
                             </text>
@@ -1392,9 +1415,14 @@ export function RunReachView({
                 ★ PB Clear
               </span>
               {showPbChokeMarkers && (
-                <span className="inline-flex items-center gap-1 text-rose-300">
-                  ✕ PB Choke
-                </span>
+                <>
+                  <span className="inline-flex items-center gap-1 font-semibold text-red-400">
+                    ✕ End Choke
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-rose-200/85">
+                    ✕ SH Choke
+                  </span>
+                </>
               )}
             </div>
           </section>
@@ -1430,21 +1458,41 @@ export function RunReachView({
                   Math.min(48, (r.duration_sec / Math.max(600, globalMaxDur)) * 46)
                 );
                 const isChokeMini = showPbChokeMarkers && Boolean(r.is_pb_choke);
+                const isEndChokeMini =
+                  isChokeMini && r.pb_choke?.stage === "end_in";
                 return (
                   <rect
                     key={r.world_num}
                     x={x}
                     y={54 - h}
-                    width={r.is_pb ? 3.5 : isChokeMini ? 2.8 : 1.8}
+                    width={
+                      r.is_pb
+                        ? 3.5
+                        : isEndChokeMini
+                          ? 3.0
+                          : isChokeMini
+                            ? 2.2
+                            : 1.8
+                    }
                     height={h}
                     fill={
                       r.is_pb
                         ? "#fbbf24"
-                        : isChokeMini
-                          ? "#fb7185"
-                          : getStageColor(r.furthest)
+                        : isEndChokeMini
+                          ? "#ef4444"
+                          : isChokeMini
+                            ? "#fda4af"
+                            : getStageColor(r.furthest)
                     }
-                    opacity={r.is_pb ? 1 : isChokeMini ? 0.95 : 0.72}
+                    opacity={
+                      r.is_pb
+                        ? 1
+                        : isEndChokeMini
+                          ? 1
+                          : isChokeMini
+                            ? 0.78
+                            : 0.72
+                    }
                   />
                 );
               })}
@@ -1494,7 +1542,9 @@ export function RunReachView({
                       r.is_pb
                         ? "bg-amber-500/5"
                         : r.is_pb_choke
-                          ? "bg-rose-500/5"
+                          ? r.pb_choke?.stage === "end_in"
+                            ? "bg-red-500/10"
+                            : "bg-rose-300/[0.04]"
                           : ""
                     }`}
                   >
@@ -1538,7 +1588,11 @@ export function RunReachView({
                         {r.is_pb_choke && r.pb_choke && (
                           <span
                             title={`${r.pb_choke.stage_label} ${r.pb_choke.split_label} / 当時PB ${r.pb_choke.pb_at_time_label} (残り +${r.pb_choke.remaining_label})`}
-                            className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-200 ring-1 ring-rose-500/45"
+                            className={`rounded px-1.5 py-0.5 text-[10px] ring-1 ${
+                              r.pb_choke.stage === "end_in"
+                                ? "bg-red-500/25 font-bold text-red-200 ring-red-500/60"
+                                : "bg-rose-300/10 font-semibold text-rose-200/90 ring-rose-300/35"
+                            }`}
                           >
                             ✕ Choke ({r.pb_choke.stage_short} {r.pb_choke.split_label})
                           </span>
@@ -1599,8 +1653,14 @@ export function RunReachView({
                 ★ PB
               </span>
             ) : hovered.run.is_pb_choke && hovered.run.pb_choke ? (
-              <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-200 ring-1 ring-rose-500/40">
-                ✕ PB Choke
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] ring-1 ${
+                  hovered.run.pb_choke.stage === "end_in"
+                    ? "bg-red-500/25 font-bold text-red-200 ring-red-500/60"
+                    : "bg-rose-300/10 font-semibold text-rose-200/90 ring-rose-300/35"
+                }`}
+              >
+                ✕ {hovered.run.pb_choke.stage === "end_in" ? "End" : "SH"} Choke
               </span>
             ) : null}
           </div>
@@ -1623,12 +1683,18 @@ export function RunReachView({
             )}
 
             {hovered.run.is_pb_choke && hovered.run.pb_choke && (
-              <div className="mt-1.5 rounded border border-rose-500/45 bg-rose-500/15 px-2 py-1.5 text-[10.5px] text-rose-200">
+              <div
+                className={`mt-1.5 rounded border px-2 py-1.5 text-[10.5px] ${
+                  hovered.run.pb_choke.stage === "end_in"
+                    ? "border-red-500/60 bg-red-500/20 text-red-200"
+                    : "border-rose-300/35 bg-rose-300/10 text-rose-200/90"
+                }`}
+              >
                 <div className="font-bold">
                   ✕ {hovered.run.pb_choke.stage_label}{" "}
                   {hovered.run.pb_choke.split_label} で PB Choke
                 </div>
-                <div className="mt-0.5 text-[10px] text-rose-200/85">
+                <div className="mt-0.5 text-[10px] opacity-85">
                   当時PB {hovered.run.pb_choke.pb_at_time_label}（残り +
                   {hovered.run.pb_choke.remaining_label}）
                 </div>

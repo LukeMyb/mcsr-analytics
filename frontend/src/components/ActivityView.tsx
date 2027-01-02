@@ -106,6 +106,18 @@ export function ActivityView({
   const records = useMemo(() => report?.records ?? [], [report]);
   const summary = report?.summary;
 
+  const chokeInRangeCounts = useMemo(() => {
+    let endCount = 0;
+    let shCount = 0;
+    for (const r of records) {
+      for (const ch of r.chokes ?? []) {
+        if (ch.stage === "end_in") endCount += 1;
+        else shCount += 1;
+      }
+    }
+    return { endCount, shCount };
+  }, [records]);
+
   const chartOption = useMemo<EChartsCoreOption>(() => {
     const labels = records.map((r) =>
       granularity === "monthly" ? r.date : r.date.slice(5)
@@ -175,30 +187,37 @@ export function ActivityView({
           }
           return cur.remaining_sec > best.remaining_sec ? cur : best;
         });
+        const isEnd = rep.stage === "end_in";
         const labelText =
           chokes.length > 1
             ? `${rep.split_label} (+${chokes.length - 1})`
             : rep.split_label;
         const hasPbSameBar = pbIndices.has(idx);
         pbMarkPoints.push({
-          name: `PB Choke ${rep.split_label}`,
+          name: `PB Choke ${rep.stage_label} ${rep.split_label}`,
           coord: [idx, r.resets],
           value: labelText,
           symbol: "diamond",
-          symbolSize: 9,
+          symbolSize: isEnd ? 10 : 9,
           symbolOffset: hasPbSameBar ? [0, -24] : [0, 0],
-          itemStyle: {
-            color: "#fb7185",
-            borderColor: "#881337",
-            borderWidth: 1.5,
-          },
+          itemStyle: isEnd
+            ? {
+                color: "#ef4444",
+                borderColor: "#7f1d1d",
+                borderWidth: 2,
+              }
+            : {
+                color: "rgba(253, 164, 175, 0.28)",
+                borderColor: "#fda4af",
+                borderWidth: 1.8,
+              },
           label: {
             show: true,
             position: "top",
             distance: 5,
-            color: "#fda4af",
+            color: isEnd ? "#f87171" : "#fecdd3",
             fontSize: 10,
-            fontWeight: 700,
+            fontWeight: isEnd ? 700 : 600,
             formatter: labelText,
           },
         });
@@ -206,9 +225,11 @@ export function ActivityView({
           pbMarkLines.push({
             xAxis: idx,
             lineStyle: {
-              color: "rgba(244, 63, 94, 0.35)",
+              color: isEnd
+                ? "rgba(239, 68, 68, 0.50)"
+                : "rgba(253, 164, 175, 0.28)",
               type: "dashed",
-              width: 1,
+              width: isEnd ? 1.2 : 1,
             },
             label: { show: false },
           });
@@ -296,14 +317,23 @@ export function ActivityView({
 
           if (showPbChokeMarkers) {
             for (const ch of rec.chokes ?? []) {
+              const isEnd = ch.stage === "end_in";
+              const bg = isEnd
+                ? "rgba(239,68,68,0.22)"
+                : "rgba(253,164,175,0.10)";
+              const border = isEnd
+                ? "rgba(239,68,68,0.65)"
+                : "rgba(253,164,175,0.35)";
+              const titleColor = isEnd ? "#fca5a5" : "#fecdd3";
+              const subColor = isEnd ? "#fecaca" : "#ffe4e6";
               const outcomeText =
                 ch.status === "clear"
                   ? `CLEAR ${ch.duration_label}`
                   : `${ch.outcome_short} (${ch.duration_label})`;
               rows.push(
-                `<div style="margin-top:6px;padding:4px 7px;border-radius:6px;background:rgba(244,63,94,0.15);border:1px solid rgba(244,63,94,0.4);color:#fda4af">` +
+                `<div style="margin-top:6px;padding:4px 7px;border-radius:6px;background:${bg};border:1px solid ${border};color:${titleColor}">` +
                   `<div style="font-weight:700">✕ PB Choke: ${escapeHtml(ch.stage_label)} ${escapeHtml(ch.split_label)} <span style="font-weight:400;opacity:0.8">(#${fmtInt(ch.world_num)})</span></div>` +
-                  `<div style="margin-top:2px;font-size:11px;color:#fecdd3">当時PB ${escapeHtml(ch.pb_at_time_label)}（残り +${escapeHtml(ch.remaining_label)}）→ ${escapeHtml(outcomeText)}</div>` +
+                  `<div style="margin-top:2px;font-size:11px;color:${subColor}">当時PB ${escapeHtml(ch.pb_at_time_label)}（残り +${escapeHtml(ch.remaining_label)}）→ ${escapeHtml(outcomeText)}</div>` +
                   `</div>`
               );
             }
@@ -526,10 +556,16 @@ export function ActivityView({
               </span>
             )}
             {showPbChokeMarkers && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rotate-45 rounded-[1px] bg-rose-400" />
-                PB Choke ({fmtInt(summary?.pb_choke_in_range_count ?? 0)})
-              </span>
+              <>
+                <span className="inline-flex items-center gap-1.5 text-red-300">
+                  <span className="h-2.5 w-2.5 rotate-45 rounded-[1px] border border-red-900 bg-red-500" />
+                  End Choke ({fmtInt(chokeInRangeCounts.endCount)})
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-rose-200/85">
+                  <span className="h-2.5 w-2.5 rotate-45 rounded-[1px] border border-rose-300 bg-rose-300/25" />
+                  SH Choke ({fmtInt(chokeInRangeCounts.shCount)})
+                </span>
+              </>
             )}
           </div>
         </div>
@@ -632,7 +668,12 @@ export function ActivityView({
                       3,
                       Math.round((m.resets / maxMonthlyResets) * 100)
                     );
-                    const chokeCount = m.chokes?.length ?? 0;
+                    const endChokes = (m.chokes ?? []).filter(
+                      (c) => c.stage === "end_in"
+                    ).length;
+                    const shChokes = (m.chokes ?? []).filter(
+                      (c) => c.stage === "sh_in"
+                    ).length;
                     return (
                       <tr key={m.date} className="hover:bg-slate-800/40">
                         <td className="whitespace-nowrap py-2 pr-2 font-medium text-slate-200">
@@ -667,10 +708,19 @@ export function ActivityView({
                           )}
                         </td>
                         <td className="whitespace-nowrap py-2 pl-2 text-right">
-                          {chokeCount > 0 ? (
-                            <span className="inline-block rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300 ring-1 ring-rose-500/30">
-                              {chokeCount}件
-                            </span>
+                          {endChokes > 0 || shChokes > 0 ? (
+                            <div className="inline-flex items-center justify-end gap-1">
+                              {endChokes > 0 && (
+                                <span className="inline-block rounded bg-red-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-red-200 ring-1 ring-red-500/55">
+                                  End {endChokes}
+                                </span>
+                              )}
+                              {shChokes > 0 && (
+                                <span className="inline-block rounded bg-rose-300/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-200/90 ring-1 ring-rose-300/35">
+                                  SH {shChokes}
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-slate-600">—</span>
                           )}
