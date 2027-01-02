@@ -295,3 +295,77 @@ def test_detect_pb_chokes_empty_category(tmp_path: Path) -> None:
         assert thresholds["end_threshold_source"] == "default"
         assert thresholds["end_threshold_sec"] == DEFAULT_END_THRESHOLD_SEC
         assert thresholds["sh_to_end_median_sec"] == DEFAULT_SH_TO_END_SEC
+
+
+def test_detect_pb_chokes_before_first_clear(tmp_path: Path) -> None:
+    db_path = tmp_path / "cache.db"
+    init_db(db_path)
+
+    with get_connection(db_path) as conn:
+        # 1) Accidental early SH before fortress/rods -> NOT a choke even before first clear
+        _insert_run(
+            conn,
+            "hhh-1.15.2",
+            10,
+            "2026-12-25",
+            300.0,
+            {"nether_in": 120.0, "sh_in": 200.0},
+            status="reset",
+            rods_collected=0,
+        )
+        # 2) Pre-first-clear End reach death -> END choke with pb_at_time=None
+        _insert_run(
+            conn,
+            "hhh-1.15.2",
+            20,
+            "2026-12-26",
+            2686.0,
+            {"nether_in": 481.0, "fort_in": 525.0, "first_rod": 614.0, "sh_in": 2602.0, "end_in": 2619.0},
+            status="death",
+            outcome_short="×Dragon",
+        )
+        # 3) Pre-first-clear SH reach death -> SH choke with pb_at_time=None
+        _insert_run(
+            conn,
+            "hhh-1.15.2",
+            30,
+            "2026-12-27",
+            2248.0,
+            {"nether_in": 366.0, "fort_in": 419.0, "first_rod": 531.0, "sh_in": 2253.0},
+            status="death",
+            outcome_short="×Death",
+        )
+        # 4) First clear (PB) -> NOT a choke
+        _insert_run(
+            conn,
+            "hhh-1.15.2",
+            40,
+            "2026-12-28",
+            3693.0,
+            {"nether_in": 2064.0, "fort_in": 2317.0, "first_rod": 2320.0, "sh_in": 3325.0, "end_in": 3499.0, "clear": 3693.0},
+            status="clear",
+            outcome_short="CLEAR",
+            is_pb=1,
+        )
+        # 5) Post-first-clear slow SH (3600s vs 3693s PB -> only 93s left < threshold) -> NOT a choke
+        _insert_run(
+            conn,
+            "hhh-1.15.2",
+            50,
+            "2026-12-29",
+            3650.0,
+            {"nether_in": 1000.0, "fort_in": 1500.0, "first_rod": 1800.0, "sh_in": 3600.0},
+            status="reset",
+        )
+
+        chokes, _thresholds = detect_pb_chokes(conn, "hhh-1.15.2")
+        assert set(chokes.keys()) == {20, 30}
+        assert chokes[20]["stage"] == "end_in"
+        assert chokes[20]["pb_at_time_sec"] is None
+        assert chokes[20]["pb_at_time_label"] is None
+        assert chokes[20]["remaining_sec"] is None
+        assert chokes[20]["remaining_label"] is None
+
+        assert chokes[30]["stage"] == "sh_in"
+        assert chokes[30]["pb_at_time_sec"] is None
+        assert chokes[30]["remaining_label"] is None

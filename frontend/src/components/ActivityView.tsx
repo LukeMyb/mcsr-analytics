@@ -230,7 +230,12 @@ export function ActivityView({
           if (cur.stage !== best.stage) {
             return cur.stage === "end_in" ? cur : best;
           }
-          return cur.remaining_sec > best.remaining_sec ? cur : best;
+          if (cur.remaining_sec === null && best.remaining_sec === null) {
+            return cur.split_sec < best.split_sec ? cur : best;
+          }
+          const curRem = cur.remaining_sec ?? Number.POSITIVE_INFINITY;
+          const bestRem = best.remaining_sec ?? Number.POSITIVE_INFINITY;
+          return curRem > bestRem ? cur : best;
         });
         const isEnd = rep.stage === "end_in";
         const labelText =
@@ -415,10 +420,14 @@ export function ActivityView({
                 ch.status === "clear"
                   ? `CLEAR ${ch.duration_label}`
                   : `${ch.outcome_short} (${ch.duration_label})`;
+              const pbDetail =
+                ch.pb_at_time_label && ch.remaining_label
+                  ? `当時PB ${escapeHtml(ch.pb_at_time_label)}（残り +${escapeHtml(ch.remaining_label)}）`
+                  : "初クリア前（完走で初PB）";
               rows.push(
                 `<div style="margin-top:6px;padding:4px 7px;border-radius:6px;background:${bg};border:1px solid ${border};color:${titleColor}">` +
                   `<div style="font-weight:700">✕ PB Choke: ${escapeHtml(ch.stage_label)} ${escapeHtml(ch.split_label)} <span style="font-weight:400;opacity:0.8">(#${fmtInt(ch.world_num)})</span></div>` +
-                  `<div style="margin-top:2px;font-size:11px;color:${subColor}">当時PB ${escapeHtml(ch.pb_at_time_label)}（残り +${escapeHtml(ch.remaining_label)}）→ ${escapeHtml(outcomeText)}</div>` +
+                  `<div style="margin-top:2px;font-size:11px;color:${subColor}">${pbDetail} → ${escapeHtml(outcomeText)}</div>` +
                   `</div>`
               );
             }

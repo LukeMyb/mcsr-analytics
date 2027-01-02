@@ -1611,7 +1611,11 @@ export function RunReachView({
                         )}
                         {r.is_pb_choke && r.pb_choke && (
                           <span
-                            title={`${r.pb_choke.stage_label} ${r.pb_choke.split_label} / 当時PB ${r.pb_choke.pb_at_time_label} (残り +${r.pb_choke.remaining_label})`}
+                            title={
+                              r.pb_choke.pb_at_time_label && r.pb_choke.remaining_label
+                                ? `${r.pb_choke.stage_label} ${r.pb_choke.split_label} / 当時PB ${r.pb_choke.pb_at_time_label} (残り +${r.pb_choke.remaining_label})`
+                                : `${r.pb_choke.stage_label} ${r.pb_choke.split_label} / 初クリア前（完走で初PB）`
+                            }
                             className={`rounded px-1.5 py-0.5 text-[10px] ring-1 ${
                               r.pb_choke.stage === "end_in"
                                 ? "bg-red-500/25 font-bold text-red-200 ring-red-500/60"
@@ -1720,8 +1724,10 @@ export function RunReachView({
                   {hovered.run.pb_choke.split_label} で PB Choke
                 </div>
                 <div className="mt-0.5 text-[10px] opacity-85">
-                  当時PB {hovered.run.pb_choke.pb_at_time_label}（残り +
-                  {hovered.run.pb_choke.remaining_label}）
+                  {hovered.run.pb_choke.pb_at_time_label &&
+                  hovered.run.pb_choke.remaining_label
+                    ? `当時PB ${hovered.run.pb_choke.pb_at_time_label}（残り +${hovered.run.pb_choke.remaining_label}）`
+                    : "初クリア前（完走で初PB）"}
                 </div>
               </div>
             )}

@@ -189,22 +189,33 @@ def detect_pb_chokes(
         is_clear = r["status"] == "clear"
         is_pb_now = is_clear and r["duration_sec"] < best_pb
 
-        if best_pb < float("inf") and not is_pb_now and not r["is_pb"]:
+        if not is_pb_now and not r["is_pb"]:
             stage: str | None = None
             split_sec: float | None = None
+            has_prior_pb = best_pb < float("inf")
 
-            if "end_in" in sp and (best_pb - float(sp["end_in"])) >= end_thr:
-                stage = "end_in"
-                split_sec = float(sp["end_in"])
-            elif (
-                _is_valid_late_stronghold(sp, r["rods_collected"])
-                and (best_pb - float(sp["sh_in"])) >= sh_thr
-            ):
-                stage = "sh_in"
-                split_sec = float(sp["sh_in"])
+            if has_prior_pb:
+                if "end_in" in sp and (best_pb - float(sp["end_in"])) >= end_thr:
+                    stage = "end_in"
+                    split_sec = float(sp["end_in"])
+                elif (
+                    _is_valid_late_stronghold(sp, r["rods_collected"])
+                    and (best_pb - float(sp["sh_in"])) >= sh_thr
+                ):
+                    stage = "sh_in"
+                    split_sec = float(sp["sh_in"])
+            else:
+                # Before the first clear (best_pb == inf), any legitimate SH/End reach
+                # would have been a PB upon completion, so failing it counts as a PB Choke.
+                if "end_in" in sp:
+                    stage = "end_in"
+                    split_sec = float(sp["end_in"])
+                elif _is_valid_late_stronghold(sp, r["rods_collected"]):
+                    stage = "sh_in"
+                    split_sec = float(sp["sh_in"])
 
             if stage is not None and split_sec is not None:
-                remaining = max(0.0, best_pb - split_sec)
+                remaining = max(0.0, best_pb - split_sec) if has_prior_pb else None
                 chokes_by_world[w] = {
                     "world_num": w,
                     "world_name": r["world_name"],
@@ -215,10 +226,10 @@ def detect_pb_chokes(
                     "stage_short": STAGE_META[stage]["short"],
                     "split_sec": round(split_sec, 2),
                     "split_label": fmt_mmss(split_sec),
-                    "pb_at_time_sec": round(best_pb, 2),
-                    "pb_at_time_label": fmt_mmss(best_pb),
-                    "remaining_sec": round(remaining, 2),
-                    "remaining_label": fmt_mmss(remaining),
+                    "pb_at_time_sec": round(best_pb, 2) if has_prior_pb else None,
+                    "pb_at_time_label": fmt_mmss(best_pb) if has_prior_pb else None,
+                    "remaining_sec": round(remaining, 2) if remaining is not None else None,
+                    "remaining_label": fmt_mmss(remaining) if remaining is not None else None,
                     "duration_sec": round(r["duration_sec"], 2),
                     "duration_label": fmt_mmss(r["duration_sec"]),
                     "status": r["status"],

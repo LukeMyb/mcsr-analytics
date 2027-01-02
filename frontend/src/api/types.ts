@@ -103,10 +103,10 @@ export interface RunPbChokeInfo {
   stage_short: string;
   split_sec: number;
   split_label: string;
-  pb_at_time_sec: number;
-  pb_at_time_label: string;
-  remaining_sec: number;
-  remaining_label: string;
+  pb_at_time_sec: number | null;
+  pb_at_time_label: string | null;
+  remaining_sec: number | null;
+  remaining_label: string | null;
 }
 
 export interface ActivityPbChokeMarker extends RunPbChokeInfo {
