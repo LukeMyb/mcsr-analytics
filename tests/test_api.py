@@ -176,6 +176,32 @@ def test_api_category_crud_and_path_validation(tmp_path: Path) -> None:
     assert client.get("/api/categories/rsg-1.15.2/runs").status_code == 200
     assert client.delete("/api/categories/rsg-1.15.2").status_code == 200
 
+    # Paths wrapped in surrounding double quotes (e.g. Windows "Copy as path")
+    pb_dir = inst.parent / "pb_quoted"
+    pb_dir.mkdir(parents=True)
+    r_qval = client.post(
+        "/api/categories/validate-path",
+        json={"instance_dir": f'"{inst}"', "pb_archive_dir": f'"{pb_dir}"'},
+    )
+    assert r_qval.status_code == 200
+    assert r_qval.json()["instance_dir"]["exists"] is True
+    assert r_qval.json()["pb_archive_dir"]["exists"] is True
+
+    quoted_cat = {
+        **new_cat,
+        "id": "quoted-path",
+        "label": "Quoted",
+        "instance_dir": f'"{inst}"',
+        "pb_archive_dir": f'"{pb_dir}"',
+    }
+    r_qcreate = client.post("/api/categories", json=quoted_cat)
+    assert r_qcreate.status_code == 201
+    assert r_qcreate.json()["instance_dir"] == str(inst)
+    assert r_qcreate.json()["pb_archive_dir"] == str(pb_dir)
+    assert r_qcreate.json()["paths"]["instance_dir"]["exists"] is True
+    assert r_qcreate.json()["paths"]["pb_archive_dir"]["exists"] is True
+    assert client.delete("/api/categories/quoted-path").status_code == 200
+
 
 def test_api_category_update_preserves_archived_data(tmp_path: Path) -> None:
     cfg_path, _inst = _setup_test_env(tmp_path)

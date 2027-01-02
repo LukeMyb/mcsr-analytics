@@ -48,6 +48,18 @@ const EMPTY_FORM: CategoryInput = {
   keep_overworld_runs: false,
 };
 
+function cleanPathInput(raw: string): string {
+  let cleaned = raw.trim();
+  while (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
 function toInput(cat: Category): CategoryInput {
   return {
     id: cat.id,
@@ -126,17 +138,23 @@ export function CategoryModal({
   };
 
   const handleCheckPaths = async () => {
-    if (!form.instance_dir.trim()) {
+    const cleanedInst = cleanPathInput(form.instance_dir);
+    const cleanedPb = cleanPathInput(form.pb_archive_dir ?? "") || null;
+    if (!cleanedInst) {
       setErrorMsg("インスタンスディレクトリ (.minecraft) を入力してください。");
       return;
+    }
+    if (cleanedInst !== form.instance_dir || cleanedPb !== form.pb_archive_dir) {
+      setForm((prev) => ({
+        ...prev,
+        instance_dir: cleanedInst,
+        pb_archive_dir: cleanedPb,
+      }));
     }
     setValidating(true);
     setErrorMsg(null);
     try {
-      const res = await validateCategoryPaths(
-        form.instance_dir.trim(),
-        form.pb_archive_dir?.trim() || null
-      );
+      const res = await validateCategoryPaths(cleanedInst, cleanedPb);
       setPathCheck(res);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "パス確認に失敗しました");
@@ -147,14 +165,20 @@ export function CategoryModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    const cleanedInst = cleanPathInput(form.instance_dir);
+    const cleanedPb = cleanPathInput(form.pb_archive_dir ?? "") || null;
+    if (!cleanedInst) {
+      setErrorMsg("インスタンスディレクトリ (.minecraft) を入力してください。");
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     const payload: CategoryInput = {
       ...form,
       id: form.id.trim().toLowerCase(),
       label: form.label.trim(),
-      instance_dir: form.instance_dir.trim(),
-      pb_archive_dir: form.pb_archive_dir?.trim() || null,
+      instance_dir: cleanedInst,
+      pb_archive_dir: cleanedPb,
       world_prefix: form.world_prefix.trim(),
       mc_version: form.mc_version?.trim() || null,
       legacy_before_date:
@@ -179,6 +203,7 @@ export function CategoryModal({
       );
       await onChanged(saved.id);
       setEditingId(saved.id);
+      setForm(toInput(saved));
       setPathCheck(saved.paths);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "保存に失敗しました");

@@ -22,12 +22,25 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def clean_path_str(value: str) -> str:
+    """Trim whitespace and strip matching surrounding quotes from a path string."""
+    cleaned = value.strip()
+    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
 class AppSettings(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=3052, ge=1, le=65535)
     player_name: str = ""
     global_records_dir: str = ""
     db_path: str = "data/cache.db"
+
+    @field_validator("global_records_dir", "db_path")
+    @classmethod
+    def normalize_app_paths(cls, value: str) -> str:
+        return clean_path_str(value)
 
 
 class CategoryConfig(BaseModel):
@@ -65,7 +78,23 @@ class CategoryConfig(BaseModel):
             raise ValueError("Category label must not be empty")
         return cleaned
 
-    @field_validator("pb_archive_dir", "mc_version", "legacy_before_date", mode="before")
+    @field_validator("instance_dir")
+    @classmethod
+    def validate_instance_dir(cls, value: str) -> str:
+        cleaned = clean_path_str(value)
+        if not cleaned:
+            raise ValueError("Category instance_dir must not be empty")
+        return cleaned
+
+    @field_validator("pb_archive_dir", mode="before")
+    @classmethod
+    def normalize_pb_archive_dir(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = clean_path_str(value)
+            return cleaned or None
+        return value
+
+    @field_validator("mc_version", "legacy_before_date", mode="before")
     @classmethod
     def empty_str_to_none(cls, value: Any) -> Any:
         if isinstance(value, str) and not value.strip():

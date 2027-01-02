@@ -79,6 +79,27 @@ def test_category_validation_rules(tmp_path: Path) -> None:
         with pytest.raises(ValidationError):
             CategoryConfig(id=bad_id, label="Bad", instance_dir="C:/x")
 
+    quoted = CategoryConfig(
+        id="rsg-1.15.2",
+        label="RSG(1.15.2)",
+        instance_dir='  "C:\\instances\\rsg2\\.minecraft"  ',
+        pb_archive_dir='"C:\\archives\\1.15.2\\rsg"',
+    )
+    assert quoted.instance_dir == "C:\\instances\\rsg2\\.minecraft"
+    assert quoted.pb_archive_dir == "C:\\archives\\1.15.2\\rsg"
+
+    empty_quoted_pb = CategoryConfig(
+        id="rsg-1.15.2",
+        label="RSG(1.15.2)",
+        instance_dir="'C:/instances/rsg2/.minecraft'",
+        pb_archive_dir='""',
+    )
+    assert empty_quoted_pb.instance_dir == "C:/instances/rsg2/.minecraft"
+    assert empty_quoted_pb.pb_archive_dir is None
+
+    with pytest.raises(ValidationError):
+        CategoryConfig(id="rsg", label="RSG", instance_dir='""')
+
     with pytest.raises(ValidationError):
         CategoryConfig(
             id="rsg",

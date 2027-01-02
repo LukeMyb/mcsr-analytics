@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from mcsr_analytics import __version__
 from mcsr_analytics.config import (
@@ -265,12 +265,17 @@ def create_app(
 
     @app.post("/api/categories/validate-path")
     def validate_paths(req: PathValidationRequest) -> dict[str, Any]:
-        dummy = CategoryConfig(
-            id="validate-tmp",
-            label="Validate",
-            instance_dir=req.instance_dir,
-            pb_archive_dir=req.pb_archive_dir,
-        )
+        try:
+            dummy = CategoryConfig(
+                id="validate-tmp",
+                label="Validate",
+                instance_dir=req.instance_dir,
+                pb_archive_dir=req.pb_archive_dir,
+            )
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=400, detail="インスタンスディレクトリ (.minecraft) を入力してください"
+            ) from exc
         return inspect_category_paths(dummy)
 
     @app.post("/api/categories", status_code=201)
