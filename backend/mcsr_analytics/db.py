@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
 SCHEMA_VERSION = "4"
+
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DB_KEYS: set[tuple[Path, int, int]] = set()
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -215,15 +219,24 @@ CATEGORY_SCOPED_TABLES = (
 )
 
 
-def connect_db(db_path: Path | str) -> sqlite3.Connection:
+def connect_db(db_path: Path | str, *, set_wal: bool = False) -> sqlite3.Connection:
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    conn = sqlite3.connect(str(path), timeout=30.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    if set_wal:
+        conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
     return conn
+
+
+def _db_file_key(path: Path) -> tuple[Path, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (path.resolve(), st.st_ino, st.st_ctime_ns)
 
 
 def _ensure_column(
@@ -237,38 +250,62 @@ def _ensure_column(
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
-def init_db(db_path: Path | str) -> Path:
-    """Create database file and schema idempotently (with v1 -> v4 migrations)."""
+def init_db(db_path: Path | str, *, force: bool = False) -> Path:
+    """Create database file and schema idempotently (with v1 -> v4 migrations).
+
+    Once initialized in this process for a given database file, subsequent calls
+    return immediately without acquiring a SQLite write lock so concurrent read
+    endpoints never block behind background sync.
+    """
     path = Path(db_path)
-    with get_connection(path) as conn:
-        conn.executescript(SCHEMA_SQL)
-        _ensure_column(conn, "log_files", "file_date", "TEXT")
-        _ensure_column(conn, "log_files", "active_sec", "INTEGER NOT NULL DEFAULT 0")
-        _ensure_column(conn, "log_files", "on_disk", "INTEGER NOT NULL DEFAULT 1")
-        _ensure_column(conn, "hermes_files", "on_disk", "INTEGER NOT NULL DEFAULT 1")
-        _ensure_column(conn, "global_records", "on_disk", "INTEGER NOT NULL DEFAULT 1")
-        _ensure_column(
-            conn,
-            "category_daily_activity",
-            "estimated",
-            "INTEGER NOT NULL DEFAULT 0",
-        )
-        conn.execute(
-            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (SCHEMA_VERSION,),
-        )
+    if not force:
+        key = _db_file_key(path)
+        if key is not None and key in _INITIALIZED_DB_KEYS:
+            return path
+
+    with _INIT_LOCK:
+        if not force:
+            key = _db_file_key(path)
+            if key is not None and key in _INITIALIZED_DB_KEYS:
+                return path
+
+        with get_connection(path, set_wal=True) as conn:
+            conn.executescript(SCHEMA_SQL)
+            _ensure_column(conn, "log_files", "file_date", "TEXT")
+            _ensure_column(conn, "log_files", "active_sec", "INTEGER NOT NULL DEFAULT 0")
+            _ensure_column(conn, "log_files", "on_disk", "INTEGER NOT NULL DEFAULT 1")
+            _ensure_column(conn, "hermes_files", "on_disk", "INTEGER NOT NULL DEFAULT 1")
+            _ensure_column(conn, "global_records", "on_disk", "INTEGER NOT NULL DEFAULT 1")
+            _ensure_column(
+                conn,
+                "category_daily_activity",
+                "estimated",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            conn.execute(
+                "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (SCHEMA_VERSION,),
+            )
+
+        new_key = _db_file_key(path)
+        if new_key is not None:
+            _INITIALIZED_DB_KEYS.add(new_key)
     return path
 
 
 @contextmanager
-def get_connection(db_path: Path | str) -> Iterator[sqlite3.Connection]:
-    conn = connect_db(db_path)
+def get_connection(
+    db_path: Path | str, *, readonly: bool = False, set_wal: bool = False
+) -> Iterator[sqlite3.Connection]:
+    conn = connect_db(db_path, set_wal=set_wal)
     try:
         yield conn
-        conn.commit()
+        if not readonly:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if not readonly:
+            conn.rollback()
         raise
     finally:
         conn.close()

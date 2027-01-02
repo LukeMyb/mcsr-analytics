@@ -52,6 +52,7 @@ def sync_categories(
         global_rec_stats = sync_global_records(
             conn, records_dir, full_rescan=full_rescan
         )
+        conn.commit()
         global_rec_stats["elapsed_sec"] = round(time.perf_counter() - t_rec, 2)
 
         # Pass 1: Sync logs & hermes for all target categories first so cross-category
@@ -63,6 +64,7 @@ def sync_categories(
                 conn, cat, config.app.player_name, full_rescan=full_rescan
             )
             hermes_stats = sync_category_hermes(conn, cat, full_rescan=full_rescan)
+            conn.commit()
             per_cat_ingest[cat.id] = (t_cat, log_stats, hermes_stats)
 
         # Pass 2: Materialize activity & run_reach with full-config exclusive ownership.
@@ -103,6 +105,7 @@ def sync_categories(
             )
 
             prewarm_default_target_splits(conn, cat)
+            conn.commit()
 
             results.append(
                 {

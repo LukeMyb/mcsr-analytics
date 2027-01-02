@@ -71,6 +71,7 @@ interface TargetSplitsViewProps {
   readonly category: Category;
   readonly rangeFilter: ActiveRangeFilter;
   readonly refreshNonce: number;
+  readonly syncing?: boolean;
   readonly onCurrentPbResolved?: (pbLabel: string | null) => void;
   readonly onExportDataChange?: (data: ExportViewData | null) => void;
 }
@@ -167,6 +168,7 @@ export function TargetSplitsView({
   category,
   rangeFilter,
   refreshNonce,
+  syncing = false,
   onCurrentPbResolved,
   onExportDataChange,
 }: TargetSplitsViewProps) {
@@ -802,16 +804,18 @@ export function TargetSplitsView({
           )}
         </div>
 
-        {inputError && (
+        {inputError && !syncing && (
           <div className="mt-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
             {inputError}
           </div>
         )}
       </section>
 
-      {loading && !report ? (
+      {(loading && !report) || (syncing && (!report || !report.feasible)) ? (
         <div className="rounded-xl border border-slate-800 bg-[#161b22] p-12 text-center text-sm text-slate-400">
-          最適スプリットを計算中...
+          {syncing
+            ? "データを同期中... 完了後に最適スプリットを計算します"
+            : "最適スプリットを計算中..."}
         </div>
       ) : !report || !report.feasible ? (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-6 text-center text-xs text-amber-200">

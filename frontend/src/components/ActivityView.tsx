@@ -19,6 +19,7 @@ interface ActivityViewProps {
   readonly showPbChokeMarkers: boolean;
   readonly showDataZoom: boolean;
   readonly refreshNonce: number;
+  readonly syncing?: boolean;
   readonly onCurrentPbResolved?: (pbLabel: string | null) => void;
   readonly onExportDataChange?: (data: ExportViewData | null) => void;
 }
@@ -52,6 +53,7 @@ export function ActivityView({
   showPbChokeMarkers,
   showDataZoom,
   refreshNonce,
+  syncing = false,
   onCurrentPbResolved,
   onExportDataChange,
 }: ActivityViewProps) {
@@ -476,18 +478,18 @@ export function ActivityView({
     [monthlyRecords]
   );
 
-  if (error) {
+  if ((loading || syncing) && !report) {
     return (
-      <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-6 text-center text-sm text-rose-200">
-        エラー: {error}
+      <div className="rounded-xl border border-slate-800 bg-[#161b22] p-12 text-center text-sm text-slate-400">
+        {syncing ? "データを同期中... 完了後に自動で表示されます" : "データを読み込み中..."}
       </div>
     );
   }
 
-  if (loading && !report) {
+  if (error && !syncing) {
     return (
-      <div className="rounded-xl border border-slate-800 bg-[#161b22] p-12 text-center text-sm text-slate-400">
-        データを読み込み中...
+      <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-6 text-center text-sm text-rose-200">
+        エラー: {error}
       </div>
     );
   }

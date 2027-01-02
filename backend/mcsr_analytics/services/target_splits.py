@@ -1178,18 +1178,22 @@ def get_or_calculate_target_splits(
     result["cached"] = False
 
     if result.get("feasible"):
-        conn.execute(
-            "INSERT INTO target_splits_cache (category_id, cache_key, synced_at, result_json) "
-            "VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(category_id, cache_key) DO UPDATE SET "
-            "synced_at = excluded.synced_at, result_json = excluded.result_json",
-            (
-                category.id,
-                cache_key,
-                synced_at,
-                json.dumps(result, ensure_ascii=False),
-            ),
-        )
+        try:
+            conn.execute(
+                "INSERT INTO target_splits_cache (category_id, cache_key, synced_at, result_json) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(category_id, cache_key) DO UPDATE SET "
+                "synced_at = excluded.synced_at, result_json = excluded.result_json",
+                (
+                    category.id,
+                    cache_key,
+                    synced_at,
+                    json.dumps(result, ensure_ascii=False),
+                ),
+            )
+        except sqlite3.OperationalError:
+            # Skip cache write if another writer (e.g. startup sync) holds the lock
+            pass
     return result
 
 

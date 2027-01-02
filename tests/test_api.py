@@ -251,3 +251,25 @@ def test_cli_serve_open_flag() -> None:
     assert args.bg_sync is True
     assert args.port == 8123
 
+
+def test_read_endpoints_succeed_while_writer_holds_db_lock(tmp_path: Path) -> None:
+    import sqlite3
+
+    cfg_path, _inst = _setup_test_env(tmp_path)
+    app = create_app(config_path=cfg_path, frontend_dist=tmp_path / "no-dist")
+    with TestClient(app) as client:
+        assert client.post("/api/sync", json={"category_ids": ["rsg"]}).status_code == 200
+
+        # Hold a SQLite write lock in another connection to simulate active background sync
+        db_path = tmp_path / "data" / "cache.db"
+        writer = sqlite3.connect(str(db_path), isolation_level=None)
+        try:
+            writer.execute("BEGIN IMMEDIATE")
+            assert client.get("/api/categories").status_code == 200
+            assert client.get("/api/categories/rsg/pbs").status_code == 200
+            assert client.get("/api/categories/rsg/activity").status_code == 200
+            assert client.get("/api/categories/rsg/runs").status_code == 200
+        finally:
+            writer.execute("ROLLBACK")
+            writer.close()
+

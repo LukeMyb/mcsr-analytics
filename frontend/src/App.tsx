@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
 import {
   fetchAppConfig,
   fetchCategories,
@@ -162,33 +162,43 @@ export function App() {
   }, []);
 
   const loadCategories = useCallback(
-    async (preferId?: string) => {
-      try {
-        const list = await fetchCategories();
-        setCategories(list);
-        setSelectedCategoryId((prev) => {
-          const target = preferId ?? prev;
-          if (target && list.some((c) => c.id === target)) {
-            return target;
+    async (preferId?: string, retryOnError = false) => {
+      const maxAttempts = retryOnError ? 6 : 1;
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        try {
+          const list = await fetchCategories();
+          setCategories(list);
+          setSelectedCategoryId((prev) => {
+            const target = preferId ?? prev;
+            if (target && list.some((c) => c.id === target)) {
+              return target;
+            }
+            return list[0]?.id ?? null;
+          });
+          setBanner((prev) => (prev?.isError ? null : prev));
+          setLoadingCats(false);
+          return;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < maxAttempts - 1) {
+            await new Promise((resolve) => window.setTimeout(resolve, 800));
           }
-          return list[0]?.id ?? null;
-        });
-      } catch (err) {
-        notify(
-          err instanceof Error
-            ? `カテゴリ取得失敗: ${err.message}`
-            : "カテゴリ取得に失敗しました",
-          true
-        );
-      } finally {
-        setLoadingCats(false);
+        }
       }
+      setLoadingCats(false);
+      notify(
+        lastErr instanceof Error
+          ? `カテゴリ取得失敗: ${lastErr.message}`
+          : "カテゴリ取得に失敗しました",
+        true
+      );
     },
     [notify]
   );
 
   useEffect(() => {
-    void loadCategories();
+    void loadCategories(undefined, true);
   }, [loadCategories]);
 
   useEffect(() => {
@@ -244,16 +254,25 @@ export function App() {
       }, 600);
     };
 
-    fetchHealth()
-      .then((h) => {
+    const checkInitialHealth = async () => {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
         if (cancelled) return;
-        if (h.syncing) {
-          startPolling(h.sync_seq);
+        try {
+          const h = await fetchHealth();
+          if (cancelled) return;
+          if (h.syncing) {
+            startPolling(h.sync_seq);
+          }
+          return;
+        } catch {
+          if (attempt < 3) {
+            await new Promise((resolve) => window.setTimeout(resolve, 600));
+          }
         }
-      })
-      .catch(() => {
-        // ignore
-      });
+      }
+    };
+
+    void checkInitialHealth();
 
     return () => {
       cancelled = true;
@@ -465,6 +484,15 @@ export function App() {
       />
 
       <main className="mx-auto max-w-7xl space-y-4 px-3 py-4 sm:px-4 sm:py-5">
+        {bgSyncing && (
+          <div className="flex items-center gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-200">
+            <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+            <span>
+              起動時のデータを同期しています... 完了後に自動で最新の状態に更新されます
+            </span>
+          </div>
+        )}
+
         {banner && (
           <div
             className={`flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2 text-xs ${
@@ -540,7 +568,7 @@ export function App() {
 
         {loadingCats ? (
           <div className="rounded-xl border border-slate-800 bg-[#161b22] p-12 text-center text-sm text-slate-400">
-            読み込み中...
+            {bgSyncing ? "起動時のデータを同期・読み込み中..." : "読み込み中..."}
           </div>
         ) : !selectedCategory ? (
           <div className="rounded-xl border border-slate-800 bg-[#161b22] p-12 text-center">
@@ -566,6 +594,7 @@ export function App() {
                 showPbChokeMarkers={showPbChokeMarkers}
                 showDataZoom={showDataZoom}
                 refreshNonce={refreshNonce}
+                syncing={isSyncing}
                 onCurrentPbResolved={setCurrentPbLabel}
                 onExportDataChange={handleExportDataChange}
               />
@@ -576,6 +605,7 @@ export function App() {
                 showPbChokeMarkers={showPbChokeMarkers}
                 onTogglePbChokeMarkers={() => setShowPbChokeMarkers((v) => !v)}
                 refreshNonce={refreshNonce}
+                syncing={isSyncing}
                 onCurrentPbResolved={setCurrentPbLabel}
                 onExportDataChange={handleExportDataChange}
               />
@@ -585,6 +615,7 @@ export function App() {
                 category={selectedCategory}
                 rangeFilter={activeRangeFilter}
                 refreshNonce={refreshNonce}
+                syncing={isSyncing}
                 onCurrentPbResolved={setCurrentPbLabel}
                 onExportDataChange={handleExportDataChange}
               />

@@ -87,7 +87,7 @@ class CategoryResponse(CategoryConfig):
 
 def _load_sync_states(db_path: Path) -> dict[str, dict[str, Any]]:
     init_db(db_path)
-    with get_connection(db_path) as conn:
+    with get_connection(db_path, readonly=True) as conn:
         rows = conn.execute(
             "SELECT category_id, last_synced_at, total_worlds, max_log_wid, "
             "atum_attempts, log_files_count, hermes_files_count, pb_count "
@@ -144,12 +144,15 @@ def create_app(
         "seq": 0,
         "last_elapsed_sec": None,
         "last_error": None,
+        "bg_pending": False,
     }
     tracker = session_tracker or SessionTracker(enabled=False)
 
     def _run_bg_startup_sync() -> None:
         if not sync_lock.acquire(blocking=False):
+            sync_meta["bg_pending"] = False
             return
+        sync_meta["bg_pending"] = False
         try:
             cfg = load_config(cfg_path)
             res = sync_categories(cfg, category_ids=None, full_rescan=False)
@@ -165,7 +168,12 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         tracker.start()
+        try:
+            init_db(Path(load_config(cfg_path).app.db_path))
+        except (OSError, ValueError):
+            pass
         if bg_sync_on_start:
+            sync_meta["bg_pending"] = True
             threading.Thread(target=_run_bg_startup_sync, daemon=True).start()
         try:
             yield
@@ -206,7 +214,7 @@ def create_app(
         return {
             "status": "ok",
             "version": __version__,
-            "syncing": sync_lock.locked(),
+            "syncing": bool(sync_meta["bg_pending"]) or sync_lock.locked(),
             "sync_seq": sync_meta["seq"],
             "last_sync_elapsed_sec": sync_meta["last_elapsed_sec"],
             "last_sync_error": sync_meta["last_error"],
@@ -375,7 +383,7 @@ def create_app(
             )
         db_path = Path(cfg.app.db_path)
         init_db(db_path)
-        with get_connection(db_path) as conn:
+        with get_connection(db_path, readonly=True) as conn:
             merged = load_merged_category_pbs(conn, cat.id)
         return [
             {
@@ -404,7 +412,7 @@ def create_app(
             )
         db_path = Path(cfg.app.db_path)
         init_db(db_path)
-        with get_connection(db_path) as conn:
+        with get_connection(db_path, readonly=True) as conn:
             return get_activity_report(
                 conn,
                 cat,
@@ -437,7 +445,7 @@ def create_app(
             )
         db_path = Path(cfg.app.db_path)
         init_db(db_path)
-        with get_connection(db_path) as conn:
+        with get_connection(db_path, readonly=True) as conn:
             return get_runs_report(
                 conn,
                 cat,
