@@ -33,7 +33,6 @@ export interface CategorySyncState {
 export interface CategoryInput {
   id: string;
   label: string;
-  color: string;
   instance_dir: string;
   pb_archive_dir: string | null;
   world_prefix: string;

@@ -20,7 +20,6 @@ except ModuleNotFoundError:  # Python 3.10
 DEFAULT_CONFIG_PATH = Path("config.toml")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 class AppSettings(BaseModel):
@@ -34,7 +33,6 @@ class AppSettings(BaseModel):
 class CategoryConfig(BaseModel):
     id: str
     label: str
-    color: str = "#3b82f6"
     instance_dir: str
     pb_archive_dir: str | None = None
     world_prefix: str = "Random Speedrun"
@@ -65,14 +63,6 @@ class CategoryConfig(BaseModel):
         if not cleaned:
             raise ValueError("Category label must not be empty")
         return cleaned
-
-    @field_validator("color")
-    @classmethod
-    def validate_color(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not HEX_COLOR_RE.match(cleaned):
-            raise ValueError("Category color must be a 6-digit hex color like #3b82f6")
-        return cleaned.lower()
 
     @field_validator("pb_archive_dir", "mc_version", "legacy_before_date", mode="before")
     @classmethod

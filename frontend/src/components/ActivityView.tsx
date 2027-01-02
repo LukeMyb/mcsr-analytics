@@ -111,7 +111,7 @@ export function ActivityView({
       granularity === "monthly" ? r.date : r.date.slice(5)
     );
     const maxVal = records.reduce((m, r) => Math.max(m, r.resets), 0);
-    const baseColor = category.color || "#38bdf8";
+    const baseColor = "#38bdf8";
 
     const barData = records.map((r) => {
       const isPeak = r.resets > 0 && r.resets === maxVal;
@@ -348,7 +348,6 @@ export function ActivityView({
   }, [
     records,
     granularity,
-    category.color,
     showPbMarkers,
     showPbChokeMarkers,
     showDataZoom,
@@ -513,10 +512,7 @@ export function ActivityView({
           </div>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
             <span className="inline-flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-xs"
-                style={{ backgroundColor: category.color || "#38bdf8" }}
-              />
+              <span className="h-2.5 w-2.5 rounded-xs bg-sky-400" />
               リセット数
             </span>
             <span className="inline-flex items-center gap-1.5">
@@ -646,11 +642,8 @@ export function ActivityView({
                           <div className="flex items-center gap-2">
                             <div className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-slate-800 sm:block">
                               <div
-                                className="h-full rounded-full"
-                                style={{
-                                  width: `${pct}%`,
-                                  backgroundColor: category.color || "#38bdf8",
-                                }}
+                                className="h-full rounded-full bg-sky-400"
+                                style={{ width: `${pct}%` }}
                               />
                             </div>
                             <span className="font-semibold text-slate-200">

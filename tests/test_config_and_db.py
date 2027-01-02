@@ -46,7 +46,6 @@ def test_category_crud_operations() -> None:
     cat = CategoryConfig(
         id="afh",
         label="AFH",
-        color="#a855f7",
         instance_dir="C:/instances/afh/.minecraft",
         hardcore_filter="any",
     )

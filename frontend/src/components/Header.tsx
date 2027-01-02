@@ -60,10 +60,6 @@ export function Header({
             </h1>
             {activeCat ? (
               <div className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[11px] tabular-nums">
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: activeCat.color }}
-                />
                 <span className="font-semibold text-slate-200">{activeCat.label}</span>
                 {currentPbLabel && (
                   <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
@@ -94,16 +90,12 @@ export function Header({
                   key={cat.id}
                   type="button"
                   onClick={() => onSelectCategory(cat.id)}
-                  className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition sm:px-3 ${
+                  className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition sm:px-3 ${
                     active
                       ? "bg-slate-800 text-slate-100 ring-1 ring-slate-600/80 shadow-sm"
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: cat.color }}
-                  />
                   <span>{cat.label}</span>
                 </button>
               );

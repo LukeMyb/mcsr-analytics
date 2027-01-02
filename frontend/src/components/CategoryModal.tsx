@@ -36,7 +36,6 @@ interface CategoryModalProps {
 const EMPTY_FORM: CategoryInput = {
   id: "",
   label: "",
-  color: "#38bdf8",
   instance_dir: "",
   pb_archive_dir: null,
   world_prefix: "Random Speedrun",
@@ -53,7 +52,6 @@ function toInput(cat: Category): CategoryInput {
   return {
     id: cat.id,
     label: cat.label,
-    color: cat.color,
     instance_dir: cat.instance_dir,
     pb_archive_dir: cat.pb_archive_dir,
     world_prefix: cat.world_prefix,
@@ -269,18 +267,12 @@ export function CategoryModal({
                         : "border-slate-800 bg-[#161b22] hover:border-slate-700"
                     }`}
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: cat.color }}
-                      />
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-semibold text-slate-100">
-                          {cat.label}
-                        </div>
-                        <div className="truncate text-[10px] text-slate-400">
-                          {cat.id}
-                        </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-slate-100">
+                        {cat.label}
+                      </div>
+                      <div className="truncate text-[10px] text-slate-400">
+                        {cat.id}
                       </div>
                     </div>
                     {cat.paths.logs_dir.exists ? (
@@ -445,7 +437,7 @@ export function CategoryModal({
                 />
               </div>
 
-              <div>
+              <div className="sm:col-span-2">
                 <label htmlFor="cat-prefix" className={LABEL_CLS}>
                   ワールド名プレフィックス
                 </label>
@@ -459,27 +451,6 @@ export function CategoryModal({
                   }
                   className={INPUT_CLS}
                 />
-              </div>
-
-              <div>
-                <label htmlFor="cat-color" className={LABEL_CLS}>
-                  テーマカラー
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    id="cat-color"
-                    type="color"
-                    value={form.color}
-                    onChange={(e) => setForm({ ...form, color: e.target.value })}
-                    className="h-8 w-10 cursor-pointer rounded border border-slate-700 bg-slate-900 p-0.5"
-                  />
-                  <input
-                    type="text"
-                    value={form.color}
-                    onChange={(e) => setForm({ ...form, color: e.target.value })}
-                    className={INPUT_CLS}
-                  />
-                </div>
               </div>
 
               <div>

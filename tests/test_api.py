@@ -127,7 +127,6 @@ def test_api_category_crud_and_path_validation(tmp_path: Path) -> None:
     new_cat = {
         "id": "custom_cat",
         "label": "Custom",
-        "color": "#a855f7",
         "instance_dir": str(inst),
         "world_prefix": "Random Speedrun",
         "uses_seedqueue": True,

@@ -12,7 +12,6 @@ db_path = "data/cache.db"
 [[categories]]
 id = "rsg"
 label = "RSG"
-color = "#3b82f6"
 instance_dir = "C:/Users/YourUser/AppData/Local/MCSRLauncher/launcher/instances/rsg/.minecraft"
 pb_archive_dir = "C:/Minecraft/rta_archives/archives/rsg"
 world_prefix = "Random Speedrun"
@@ -27,7 +26,6 @@ keep_overworld_runs = false
 [[categories]]
 id = "fsg"
 label = "FSG"
-color = "#10b981"
 instance_dir = "C:/Users/YourUser/AppData/Local/MCSRLauncher/launcher/instances/fsg/.minecraft"
 pb_archive_dir = "C:/Minecraft/rta_archives/archives/fsg"
 world_prefix = "Set Speedrun"
@@ -41,7 +39,6 @@ keep_overworld_runs = true
 [[categories]]
 id = "hhh"
 label = "HHH"
-color = "#f43f5e"
 instance_dir = "C:/Users/YourUser/AppData/Local/MCSRLauncher/launcher/instances/hhh/.minecraft"
 pb_archive_dir = "C:/Minecraft/rta_archives/archives/hhh"
 world_prefix = "Random Speedrun"
