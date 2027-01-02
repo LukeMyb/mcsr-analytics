@@ -306,7 +306,7 @@ export function CategoryModal({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label htmlFor="cat-id" className={LABEL_CLS}>
-                  ID（英小文字・数字・-_）
+                  ID（英小文字・数字・-・_・.）
                 </label>
                 <input
                   id="cat-id"

@@ -159,6 +159,23 @@ def test_api_category_crud_and_path_validation(tmp_path: Path) -> None:
     assert client.delete("/api/categories/custom_cat").status_code == 404
     assert [c["id"] for c in client.get("/api/categories").json()] == ["rsg"]
 
+    # Category ID containing dots (e.g. versioned categories)
+    dotted_cat = {**new_cat, "id": "rsg-1.15.2", "label": "RSG(1.15.2)", "mc_version": "1.15.2"}
+    r_dot_create = client.post("/api/categories", json=dotted_cat)
+    assert r_dot_create.status_code == 201
+    assert r_dot_create.json()["id"] == "rsg-1.15.2"
+
+    r_dot_upd = client.put(
+        "/api/categories/rsg-1.15.2",
+        json={**dotted_cat, "label": "RSG 1.15.2"},
+    )
+    assert r_dot_upd.status_code == 200
+    assert r_dot_upd.json()["label"] == "RSG 1.15.2"
+
+    assert client.get("/api/categories/rsg-1.15.2/activity").status_code == 200
+    assert client.get("/api/categories/rsg-1.15.2/runs").status_code == 200
+    assert client.delete("/api/categories/rsg-1.15.2").status_code == 200
+
 
 def test_api_category_update_preserves_archived_data(tmp_path: Path) -> None:
     cfg_path, _inst = _setup_test_env(tmp_path)

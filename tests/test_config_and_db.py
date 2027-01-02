@@ -68,9 +68,16 @@ def test_category_crud_operations() -> None:
         delete_category(cfg, "afh")
 
 
-def test_category_validation_rules() -> None:
-    with pytest.raises(ValidationError):
-        CategoryConfig(id="bad id!", label="Bad", instance_dir="C:/x")
+def test_category_validation_rules(tmp_path: Path) -> None:
+    dotted = CategoryConfig(id="RSG-1.15.2", label="RSG(1.15.2)", instance_dir="C:/x")
+    assert dotted.id == "rsg-1.15.2"
+    cfg_path = tmp_path / "dotted.toml"
+    save_config(McsrConfig(categories=[dotted]), cfg_path)
+    assert load_config(cfg_path).get_category("rsg-1.15.2") == dotted
+
+    for bad_id in ("bad id!", ".rsg", "rsg.", "rsg..1"):
+        with pytest.raises(ValidationError):
+            CategoryConfig(id=bad_id, label="Bad", instance_dir="C:/x")
 
     with pytest.raises(ValidationError):
         CategoryConfig(
