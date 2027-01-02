@@ -365,7 +365,7 @@ export function CategoryModal({
                   id="cat-id"
                   type="text"
                   required
-                  placeholder="rsg / fsg / hhh / afh"
+                  placeholder="rsg / fsg / hhh"
                   value={form.id}
                   onChange={(e) => setForm({ ...form, id: e.target.value })}
                   className={INPUT_CLS}

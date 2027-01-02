@@ -45,27 +45,27 @@ def test_save_and_reload_config_roundtrip(tmp_path: Path) -> None:
 def test_category_crud_operations() -> None:
     cfg = McsrConfig()
     cat = CategoryConfig(
-        id="afh",
-        label="AFH",
-        instance_dir="C:/instances/afh/.minecraft",
+        id="ssg",
+        label="SSG",
+        instance_dir="C:/instances/ssg/.minecraft",
         hardcore_filter="any",
     )
     cfg = add_category(cfg, cat)
-    assert [c.id for c in cfg.categories] == ["afh"]
+    assert [c.id for c in cfg.categories] == ["ssg"]
 
     with pytest.raises(ValueError, match="already exists"):
         add_category(cfg, cat)
 
-    updated = cat.model_copy(update={"label": "AFH 1.16.1", "keep_overworld_runs": True})
-    cfg = update_category(cfg, "afh", updated)
-    assert cfg.get_category("afh").label == "AFH 1.16.1"  # type: ignore[union-attr]
-    assert cfg.get_category("afh").keep_overworld_runs is True  # type: ignore[union-attr]
+    updated = cat.model_copy(update={"label": "SSG 1.16.1", "keep_overworld_runs": True})
+    cfg = update_category(cfg, "ssg", updated)
+    assert cfg.get_category("ssg").label == "SSG 1.16.1"  # type: ignore[union-attr]
+    assert cfg.get_category("ssg").keep_overworld_runs is True  # type: ignore[union-attr]
 
-    cfg = delete_category(cfg, "afh")
+    cfg = delete_category(cfg, "ssg")
     assert cfg.categories == []
 
     with pytest.raises(KeyError, match="not found"):
-        delete_category(cfg, "afh")
+        delete_category(cfg, "ssg")
 
 
 def test_category_validation_rules(tmp_path: Path) -> None:
