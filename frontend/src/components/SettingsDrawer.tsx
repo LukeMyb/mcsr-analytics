@@ -128,10 +128,10 @@ export function SettingsDrawer({
           {/* キャッシュ再構築 */}
           <section className="space-y-2.5 border-t border-slate-800 pt-5">
             <div className="text-xs font-semibold text-slate-200">
-              キャッシュメンテナンス
+              アーカイブ・同期メンテナンス
             </div>
             <p className="text-[11px] leading-relaxed text-slate-400">
-              通常は増分同期で数秒で完了します。設定変更後や集計不整合が疑われる場合のみフル再スキャンを実行してください。
+              取り込み済みのログ・Hermes・レコード・セーブ・PBは元ファイルが削除されても DB に永続保持されます。フル再スキャンはディスク上の現存ファイルのみ再解析します。
             </p>
             <button
               type="button"
@@ -140,7 +140,7 @@ export function SettingsDrawer({
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-              {syncing ? "同期中..." : "全カテゴリをフル再スキャン"}
+              {syncing ? "同期中..." : "現存ファイルをフル再スキャン"}
             </button>
           </section>
         </div>

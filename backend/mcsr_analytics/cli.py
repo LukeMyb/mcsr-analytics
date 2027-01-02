@@ -128,9 +128,10 @@ def cmd_sync(
         f"(full_rescan={summary['full_rescan']})"
     )
     gr_err = f", errors={gr['error_files']:,}" if gr.get("error_files") else ""
+    gr_arch = f", archived={gr['archived_files']:,}" if gr.get("archived_files") else ""
     print(
         f"Global records: {gr['total_files']:,} files "
-        f"(parsed={gr['parsed_files']:,}, cached={gr['skipped_files']:,}{gr_err}, "
+        f"(parsed={gr['parsed_files']:,}, cached={gr['skipped_files']:,}{gr_arch}{gr_err}, "
         f"{gr['elapsed_sec']:.2f}s)"
     )
     print()
@@ -142,12 +143,14 @@ def cmd_sync(
         lg = c["logs"]
         hm = c["hermes"]
         lg_err = f", errors={lg['error_files']}" if lg.get("error_files") else ""
+        lg_arch = f", archived={lg['archived_files']}" if lg.get("archived_files") else ""
         hm_err = f", errors={hm['error_files']}" if hm.get("error_files") else ""
+        hm_arch = f", archived={hm['archived_files']}" if hm.get("archived_files") else ""
         print(f"[{c['label']}] ({c['category_id']}) - {c['elapsed_sec']:.2f}s")
         print(
             f"  Files    : logs={lg['total_files']} (parsed={lg['parsed_files']}, "
-            f"cached={lg['skipped_files']}{lg_err}), hermes={hm['total_files']} "
-            f"(parsed={hm['parsed_files']}, cached={hm['skipped_files']}{hm_err})"
+            f"cached={lg['skipped_files']}{lg_arch}{lg_err}), hermes={hm['total_files']} "
+            f"(parsed={hm['parsed_files']}, cached={hm['skipped_files']}{hm_arch}{hm_err})"
         )
         est_part = (
             f", legacy_est={act['legacy_estimated']:,}"

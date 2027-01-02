@@ -5,9 +5,10 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS log_files (
     parsed_at   TEXT NOT NULL,
     file_date   TEXT,
     active_sec  INTEGER NOT NULL DEFAULT 0,
+    on_disk     INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (category_id, filename)
 );
 
@@ -79,6 +81,7 @@ CREATE TABLE IF NOT EXISTS hermes_files (
     filename    TEXT NOT NULL,
     mtime       INTEGER NOT NULL,
     size        INTEGER NOT NULL,
+    on_disk     INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (category_id, filename)
 );
 
@@ -112,11 +115,31 @@ CREATE TABLE IF NOT EXISTS global_records (
     furthest       TEXT,
     splits_json    TEXT,
     deaths         INTEGER,
-    rods_collected INTEGER
+    rods_collected INTEGER,
+    on_disk        INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE INDEX IF NOT EXISTS idx_global_records_lookup
     ON global_records (valid, world_prefix, world_num);
+
+CREATE TABLE IF NOT EXISTS save_runs (
+    category_id    TEXT NOT NULL,
+    world_num      INTEGER NOT NULL,
+    world_name     TEXT NOT NULL,
+    mc_version     TEXT,
+    is_hardcore    INTEGER NOT NULL DEFAULT 0,
+    run_type       TEXT,
+    date_ms        INTEGER NOT NULL DEFAULT 0,
+    date           TEXT NOT NULL,
+    date_only      TEXT NOT NULL,
+    is_completed   INTEGER NOT NULL DEFAULT 0,
+    duration_sec   REAL NOT NULL,
+    furthest       TEXT NOT NULL,
+    splits_json    TEXT NOT NULL,
+    deaths         INTEGER NOT NULL DEFAULT 0,
+    rods_collected INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (category_id, world_num)
+);
 
 CREATE TABLE IF NOT EXISTS category_daily_activity (
     category_id  TEXT NOT NULL,
@@ -184,6 +207,7 @@ CATEGORY_SCOPED_TABLES = (
     "log_runs",
     "hermes_files",
     "hermes_world_events",
+    "save_runs",
     "category_daily_activity",
     "category_pbs",
     "category_runs",
@@ -202,32 +226,33 @@ def connect_db(db_path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+def _ensure_column(
+    conn: sqlite3.Connection, table: str, column: str, ddl: str
+) -> None:
+    cols = {
+        str(r["name"])
+        for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def init_db(db_path: Path | str) -> Path:
-    """Create database file and schema idempotently (with v1 -> v3 migrations)."""
+    """Create database file and schema idempotently (with v1 -> v4 migrations)."""
     path = Path(db_path)
     with get_connection(path) as conn:
         conn.executescript(SCHEMA_SQL)
-        cols = {
-            str(r["name"])
-            for r in conn.execute("PRAGMA table_info(log_files)").fetchall()
-        }
-        if "file_date" not in cols:
-            conn.execute("ALTER TABLE log_files ADD COLUMN file_date TEXT")
-        if "active_sec" not in cols:
-            conn.execute(
-                "ALTER TABLE log_files ADD COLUMN active_sec INTEGER NOT NULL DEFAULT 0"
-            )
-        act_cols = {
-            str(r["name"])
-            for r in conn.execute(
-                "PRAGMA table_info(category_daily_activity)"
-            ).fetchall()
-        }
-        if "estimated" not in act_cols:
-            conn.execute(
-                "ALTER TABLE category_daily_activity "
-                "ADD COLUMN estimated INTEGER NOT NULL DEFAULT 0"
-            )
+        _ensure_column(conn, "log_files", "file_date", "TEXT")
+        _ensure_column(conn, "log_files", "active_sec", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "log_files", "on_disk", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(conn, "hermes_files", "on_disk", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(conn, "global_records", "on_disk", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(
+            conn,
+            "category_daily_activity",
+            "estimated",
+            "INTEGER NOT NULL DEFAULT 0",
+        )
         conn.execute(
             "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -270,3 +295,71 @@ def purge_category_data(conn: sqlite3.Connection, category_id: str) -> None:
     """Remove all cached rows belonging to a deleted category."""
     for table in CATEGORY_SCOPED_TABLES:
         conn.execute(f"DELETE FROM {table} WHERE category_id = ?", (category_id,))
+
+
+def migrate_category_id(
+    conn: sqlite3.Connection, old_category_id: str, new_category_id: str
+) -> None:
+    """Rename category_id across all category-scoped tables without losing archived data."""
+    if old_category_id == new_category_id:
+        return
+    for table in CATEGORY_SCOPED_TABLES:
+        conn.execute(
+            f"UPDATE {table} SET category_id = ? WHERE category_id = ?",
+            (new_category_id, old_category_id),
+        )
+
+
+def backup_db_daily(db_path: Path | str, max_backups: int = 5) -> Path | None:
+    """Create at most one daily SQLite snapshot under <db_dir>/backups/ via Online Backup API.
+
+    Returns the newly created backup path, or None if today's backup already exists
+    or the database is not yet populated.
+    """
+    src = Path(db_path)
+    if not src.is_file():
+        return None
+    try:
+        if src.stat().st_size < 4096:
+            return None
+    except OSError:
+        return None
+
+    backups_dir = src.parent / "backups"
+    today_tag = date.today().isoformat()
+    target = backups_dir / f"{src.stem}-{today_tag}{src.suffix}"
+    if target.is_file():
+        return None
+
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    tmp_target = target.with_suffix(target.suffix + ".tmp")
+    src_conn: sqlite3.Connection | None = None
+    dst_conn: sqlite3.Connection | None = None
+    try:
+        src_conn = sqlite3.connect(str(src))
+        dst_conn = sqlite3.connect(str(tmp_target))
+        src_conn.backup(dst_conn)
+        dst_conn.close()
+        dst_conn = None
+        src_conn.close()
+        src_conn = None
+        tmp_target.replace(target)
+    except (OSError, sqlite3.Error):
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
+        tmp_target.unlink(missing_ok=True)
+        return None
+
+    # Rotate old backups beyond max_backups
+    pattern = f"{src.stem}-*{src.suffix}"
+    existing = sorted(
+        (p for p in backups_dir.glob(pattern) if p.is_file()),
+        key=lambda p: p.name,
+    )
+    if max_backups > 0 and len(existing) > max_backups:
+        for old in existing[: len(existing) - max_backups]:
+            old.unlink(missing_ok=True)
+
+    return target

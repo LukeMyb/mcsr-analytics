@@ -15,34 +15,54 @@ def sync_category_hermes(
     category: CategoryConfig,
     full_rescan: bool = False,
 ) -> dict[str, int]:
-    """Incrementally scan hermes/world_logs/*.log for missing-world complementation."""
+    """Incrementally archive hermes/world_logs/*.log for missing-world complementation.
+
+    Previously ingested Hermes files are preserved permanently even if removed from disk.
+    """
     hermes_dir = category.hermes_dir
     cat_id = category.id
 
-    if full_rescan:
-        conn.execute("DELETE FROM hermes_files WHERE category_id = ?", (cat_id,))
-        conn.execute("DELETE FROM hermes_world_events WHERE category_id = ?", (cat_id,))
-
     if not hermes_dir.is_dir():
-        return {"total_files": 0, "parsed_files": 0, "skipped_files": 0, "error_files": 0}
+        conn.execute(
+            "UPDATE hermes_files SET on_disk = 0 WHERE category_id = ? AND on_disk = 1",
+            (cat_id,),
+        )
+        total_db = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM hermes_files WHERE category_id = ?", (cat_id,)
+            ).fetchone()[0]
+        )
+        return {
+            "total_files": total_db,
+            "disk_files": 0,
+            "archived_files": total_db,
+            "parsed_files": 0,
+            "skipped_files": 0,
+            "error_files": 0,
+        }
 
     cached_rows = conn.execute(
-        "SELECT filename, mtime, size FROM hermes_files WHERE category_id = ?",
+        "SELECT filename, mtime, size, on_disk FROM hermes_files WHERE category_id = ?",
         (cat_id,),
     ).fetchall()
-    cached_sig = {str(r["filename"]): (int(r["mtime"]), int(r["size"])) for r in cached_rows}
+    cached_sig = {
+        str(r["filename"]): (int(r["mtime"]), int(r["size"]), int(r["on_disk"]))
+        for r in cached_rows
+    }
 
     disk_files = sorted(p for p in hermes_dir.glob("*.log") if p.is_file())
     disk_names = {p.name for p in disk_files}
 
-    for deleted in set(cached_sig.keys()) - disk_names:
-        conn.execute(
-            "DELETE FROM hermes_files WHERE category_id = ? AND filename = ?",
-            (cat_id, deleted),
-        )
-        conn.execute(
-            "DELETE FROM hermes_world_events WHERE category_id = ? AND filename = ?",
-            (cat_id, deleted),
+    # Preserve entries for Hermes files removed from disk (mark on_disk = 0 instead of deleting)
+    missing_names = [
+        fname
+        for fname, entry in cached_sig.items()
+        if fname not in disk_names and entry[2] == 1
+    ]
+    if missing_names:
+        conn.executemany(
+            "UPDATE hermes_files SET on_disk = 0 WHERE category_id = ? AND filename = ?",
+            [(cat_id, fname) for fname in missing_names],
         )
 
     re_world = re.compile(re.escape(category.world_prefix) + r" #(\d+)$")
@@ -57,7 +77,18 @@ def sync_category_hermes(
             error_count += 1
             continue
         sig = (int(st.st_mtime), st.st_size)
-        if cached_sig.get(hf.name) == sig:
+        cached_entry = cached_sig.get(hf.name)
+        if (
+            not full_rescan
+            and cached_entry is not None
+            and cached_entry[0] == sig[0]
+            and cached_entry[1] == sig[1]
+        ):
+            if cached_entry[2] == 0:
+                conn.execute(
+                    "UPDATE hermes_files SET on_disk = 1 WHERE category_id = ? AND filename = ?",
+                    (cat_id, hf.name),
+                )
             skipped_count += 1
             continue
 
@@ -108,15 +139,25 @@ def sync_category_hermes(
                 ],
             )
         conn.execute(
-            "INSERT INTO hermes_files (category_id, filename, mtime, size) "
-            "VALUES (?, ?, ?, ?) "
+            "INSERT INTO hermes_files (category_id, filename, mtime, size, on_disk) "
+            "VALUES (?, ?, ?, ?, 1) "
             "ON CONFLICT(category_id, filename) DO UPDATE SET "
-            "mtime = excluded.mtime, size = excluded.size",
+            "mtime = excluded.mtime, size = excluded.size, on_disk = 1",
             (cat_id, hf.name, sig[0], sig[1]),
         )
 
+    counts = conn.execute(
+        "SELECT COUNT(*) AS total, SUM(CASE WHEN on_disk = 0 THEN 1 ELSE 0 END) AS archived "
+        "FROM hermes_files WHERE category_id = ?",
+        (cat_id,),
+    ).fetchone()
+    total_db = int(counts["total"] or 0)
+    archived_db = int(counts["archived"] or 0)
+
     return {
-        "total_files": len(disk_files),
+        "total_files": total_db,
+        "disk_files": len(disk_files),
+        "archived_files": archived_db,
         "parsed_files": parsed_count,
         "skipped_files": skipped_count,
         "error_files": error_count,

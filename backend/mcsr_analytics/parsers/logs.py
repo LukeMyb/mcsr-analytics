@@ -19,6 +19,7 @@ from mcsr_analytics.parsers.common import (
 )
 
 RE_FNAME_DATE = re.compile(r"^(\d{4}-\d{2}-\d{2})-(\d+)\.log\.gz$")
+RE_ARCHIVED_LATEST = re.compile(r"^(\d{4}-\d{2}-\d{2})-latest-(\d+)\.log$")
 RE_TS = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]")
 RE_THREAD_WID = re.compile(r"Server thread #(\d+)/INFO\]:")
 RE_JOINED_NUMBERED = re.compile(
@@ -56,6 +57,9 @@ def _sort_key_filename(fname: str) -> tuple[str, int, str]:
     m = RE_FNAME_DATE.match(fname)
     if m:
         return (m.group(1), 0, f"{int(m.group(2)):06d}")
+    ma = RE_ARCHIVED_LATEST.match(fname)
+    if ma:
+        return (ma.group(1), 0, f"999999-{int(ma.group(2)):012d}")
     if fname == "latest.log":
         return ("9999-99-99", 1, fname)
     return ("9999-99-98", 0, fname)
@@ -301,31 +305,116 @@ def _parse_single_log_file(
     return world_events, session_dates, filtered_runs, active_sec
 
 
+def _archive_orphaned_latest_log(
+    conn: sqlite3.Connection,
+    cat_id: str,
+    old_mtime: int,
+    old_file_date: str | None,
+    new_world_nums: set[int],
+) -> None:
+    """Snapshot previous latest.log rows if it was overwritten without gzip rotation."""
+    prev_rows = conn.execute(
+        "SELECT world_num FROM log_world_events "
+        "WHERE category_id = ? AND filename = 'latest.log'",
+        (cat_id,),
+    ).fetchall()
+    if not prev_rows:
+        return
+
+    old_worlds = {int(r["world_num"]) for r in prev_rows}
+    missing_from_new = old_worlds - new_world_nums
+    if not missing_from_new:
+        return
+
+    # Check whether those worlds already exist in any other (rotated) log file
+    other_rows = conn.execute(
+        "SELECT DISTINCT world_num FROM log_world_events "
+        "WHERE category_id = ? AND filename != 'latest.log'",
+        (cat_id,),
+    ).fetchall()
+    other_worlds = {int(r["world_num"]) for r in other_rows}
+    orphaned = missing_from_new - other_worlds
+    if not orphaned:
+        return
+
+    date_tag = old_file_date or datetime.fromtimestamp(old_mtime).date().isoformat()
+    archive_name = f"{date_tag}-latest-{old_mtime}.log"
+    suffix = 1
+    while conn.execute(
+        "SELECT 1 FROM log_files WHERE category_id = ? AND filename = ?",
+        (cat_id, archive_name),
+    ).fetchone():
+        archive_name = f"{date_tag}-latest-{old_mtime}{suffix:02d}.log"
+        suffix += 1
+
+    conn.execute(
+        "UPDATE log_files SET filename = ?, on_disk = 0 "
+        "WHERE category_id = ? AND filename = 'latest.log'",
+        (archive_name, cat_id),
+    )
+    conn.execute(
+        "UPDATE log_world_events SET filename = ? "
+        "WHERE category_id = ? AND filename = 'latest.log'",
+        (archive_name, cat_id),
+    )
+    conn.execute(
+        "UPDATE log_file_sessions SET filename = ? "
+        "WHERE category_id = ? AND filename = 'latest.log'",
+        (archive_name, cat_id),
+    )
+    conn.execute(
+        "UPDATE log_runs SET filename = ? "
+        "WHERE category_id = ? AND filename = 'latest.log'",
+        (archive_name, cat_id),
+    )
+
+
 def sync_category_logs(
     conn: sqlite3.Connection,
     category: CategoryConfig,
     player_name: str,
     full_rescan: bool = False,
 ) -> dict[str, int]:
-    """Incrementally sync *.log.gz and latest.log for a category into SQLite."""
+    """Incrementally archive *.log.gz and latest.log for a category into SQLite.
+
+    Previously ingested log files are retained permanently even if removed from disk.
+    ``full_rescan=True`` re-parses all files currently present on disk while preserving
+    archived entries that are no longer on disk.
+    """
     logs_dir = category.logs_dir
     cat_id = category.id
 
-    if full_rescan:
-        conn.execute("DELETE FROM log_files WHERE category_id = ?", (cat_id,))
-        conn.execute("DELETE FROM log_world_events WHERE category_id = ?", (cat_id,))
-        conn.execute("DELETE FROM log_file_sessions WHERE category_id = ?", (cat_id,))
-        conn.execute("DELETE FROM log_runs WHERE category_id = ?", (cat_id,))
-
     if not logs_dir.is_dir():
-        return {"total_files": 0, "parsed_files": 0, "skipped_files": 0, "error_files": 0}
+        conn.execute(
+            "UPDATE log_files SET on_disk = 0 WHERE category_id = ? AND on_disk = 1",
+            (cat_id,),
+        )
+        total_db = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM log_files WHERE category_id = ?", (cat_id,)
+            ).fetchone()[0]
+        )
+        return {
+            "total_files": total_db,
+            "disk_files": 0,
+            "archived_files": total_db,
+            "parsed_files": 0,
+            "skipped_files": 0,
+            "error_files": 0,
+        }
 
     cached_rows = conn.execute(
-        "SELECT filename, mtime, size, file_date FROM log_files WHERE category_id = ?",
+        "SELECT filename, mtime, size, file_date, on_disk "
+        "FROM log_files WHERE category_id = ?",
         (cat_id,),
     ).fetchall()
     cached_sig = {
-        str(r["filename"]): (int(r["mtime"]), int(r["size"]), r["file_date"])
+        str(r["filename"]): (
+            int(r["mtime"]),
+            int(r["size"]),
+            r["file_date"],
+            int(r["on_disk"]),
+        )
         for r in cached_rows
     }
 
@@ -345,24 +434,16 @@ def sync_category_logs(
 
     disk_files.sort(key=lambda item: _sort_key_filename(item[1].name))
 
-    # Remove entries for log files deleted on disk
-    deleted_names = set(cached_sig.keys()) - disk_names
-    for fname in deleted_names:
-        conn.execute(
-            "DELETE FROM log_files WHERE category_id = ? AND filename = ?",
-            (cat_id, fname),
-        )
-        conn.execute(
-            "DELETE FROM log_world_events WHERE category_id = ? AND filename = ?",
-            (cat_id, fname),
-        )
-        conn.execute(
-            "DELETE FROM log_file_sessions WHERE category_id = ? AND filename = ?",
-            (cat_id, fname),
-        )
-        conn.execute(
-            "DELETE FROM log_runs WHERE category_id = ? AND filename = ?",
-            (cat_id, fname),
+    # Preserve entries for log files removed from disk (mark on_disk = 0 instead of deleting)
+    missing_names = [
+        fname
+        for fname, entry in cached_sig.items()
+        if fname not in disk_names and entry[3] == 1
+    ]
+    if missing_names:
+        conn.executemany(
+            "UPDATE log_files SET on_disk = 0 WHERE category_id = ? AND filename = ?",
+            [(cat_id, fname) for fname in missing_names],
         )
 
     parsed_count = 0
@@ -379,11 +460,17 @@ def sync_category_logs(
         sig = (int(st.st_mtime), st.st_size)
         cached_entry = cached_sig.get(fpath.name)
         if (
-            cached_entry is not None
+            not full_rescan
+            and cached_entry is not None
             and cached_entry[0] == sig[0]
             and cached_entry[1] == sig[1]
             and cached_entry[2] is not None
         ):
+            if cached_entry[3] == 0:
+                conn.execute(
+                    "UPDATE log_files SET on_disk = 1 WHERE category_id = ? AND filename = ?",
+                    (cat_id, fpath.name),
+                )
             skipped_count += 1
             continue
 
@@ -397,6 +484,16 @@ def sync_category_logs(
 
         parsed_count += 1
         fname = fpath.name
+
+        if is_latest and cached_entry is not None:
+            _archive_orphaned_latest_log(
+                conn,
+                cat_id,
+                old_mtime=cached_entry[0],
+                old_file_date=str(cached_entry[2]) if cached_entry[2] else None,
+                new_world_nums=set(world_events.keys()),
+            )
+
         conn.execute(
             "DELETE FROM log_world_events WHERE category_id = ? AND filename = ?",
             (cat_id, fname),
@@ -460,16 +557,26 @@ def sync_category_logs(
 
         conn.execute(
             "INSERT INTO log_files "
-            "(category_id, filename, mtime, size, parsed_at, file_date, active_sec) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "(category_id, filename, mtime, size, parsed_at, file_date, active_sec, on_disk) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 1) "
             "ON CONFLICT(category_id, filename) DO UPDATE SET "
             "mtime = excluded.mtime, size = excluded.size, parsed_at = excluded.parsed_at, "
-            "file_date = excluded.file_date, active_sec = excluded.active_sec",
+            "file_date = excluded.file_date, active_sec = excluded.active_sec, on_disk = 1",
             (cat_id, fname, sig[0], sig[1], now_iso, base_date.isoformat(), active_sec),
         )
 
+    counts = conn.execute(
+        "SELECT COUNT(*) AS total, SUM(CASE WHEN on_disk = 0 THEN 1 ELSE 0 END) AS archived "
+        "FROM log_files WHERE category_id = ?",
+        (cat_id,),
+    ).fetchone()
+    total_db = int(counts["total"] or 0)
+    archived_db = int(counts["archived"] or 0)
+
     return {
-        "total_files": len(disk_files),
+        "total_files": total_db,
+        "disk_files": len(disk_files),
+        "archived_files": archived_db,
         "parsed_files": parsed_count,
         "skipped_files": skipped_count,
         "error_files": error_count,

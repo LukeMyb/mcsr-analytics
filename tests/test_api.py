@@ -160,6 +160,43 @@ def test_api_category_crud_and_path_validation(tmp_path: Path) -> None:
     assert [c["id"] for c in client.get("/api/categories").json()] == ["rsg"]
 
 
+def test_api_category_update_preserves_archived_data(tmp_path: Path) -> None:
+    cfg_path, _inst = _setup_test_env(tmp_path)
+    client = TestClient(create_app(config_path=cfg_path, frontend_dist=tmp_path / "no-dist"))
+
+    # Sync initial data into rsg
+    assert client.post("/api/sync", json={"category_ids": ["rsg"]}).status_code == 200
+    assert client.get("/api/categories/rsg/activity").json()["summary"]["total_resets"] == 2
+
+    # Change instance_dir to a brand-new empty instance AND rename category id -> rsg_v2
+    new_inst = tmp_path / "instances" / "rsg_new" / ".minecraft"
+    (new_inst / "logs").mkdir(parents=True)
+    r_upd = client.put(
+        "/api/categories/rsg",
+        json={
+            "id": "rsg_v2",
+            "label": "RSG v2",
+            "instance_dir": str(new_inst),
+            "world_prefix": "Random Speedrun",
+            "uses_seedqueue": True,
+            "run_type": "random_seed",
+            "mc_version": "1.16.1",
+            "hardcore_filter": "exclude",
+            "records_filter_mode": "log_matched",
+            "keep_overworld_runs": False,
+        },
+    )
+    assert r_upd.status_code == 200
+    assert r_upd.json()["id"] == "rsg_v2"
+
+    # Re-sync against empty new instance: archived data must still be present!
+    assert client.post("/api/sync", json={"category_ids": ["rsg_v2"]}).status_code == 200
+    act = client.get("/api/categories/rsg_v2/activity").json()
+    assert act["summary"]["total_resets"] == 2
+    runs = client.get("/api/categories/rsg_v2/runs").json()
+    assert runs["total_runs"] == 1
+
+
 def test_cli_serve_open_flag() -> None:
     parser = build_parser()
     args = parser.parse_args(

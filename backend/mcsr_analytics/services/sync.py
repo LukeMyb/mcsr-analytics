@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from mcsr_analytics.config import CategoryConfig, McsrConfig
-from mcsr_analytics.db import get_connection, init_db
+from mcsr_analytics.db import backup_db_daily, get_connection, init_db
 from mcsr_analytics.parsers.hermes import sync_category_hermes
 from mcsr_analytics.parsers.logs import sync_category_logs
 from mcsr_analytics.parsers.records import sync_global_records
@@ -25,6 +25,7 @@ def sync_categories(
     """Incrementally sync global records + requested categories into SQLite."""
     t0 = time.perf_counter()
     db_path = Path(config.app.db_path)
+    backup_path = backup_db_daily(db_path)
     init_db(db_path)
 
     targets: list[CategoryConfig]
@@ -103,6 +104,7 @@ def sync_categories(
     return {
         "elapsed_sec": round(time.perf_counter() - t0, 2),
         "full_rescan": full_rescan,
+        "backup_created": str(backup_path) if backup_path else None,
         "global_records": global_rec_stats,
         "categories": results,
     }

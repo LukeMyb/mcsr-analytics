@@ -149,20 +149,35 @@ def sync_global_records(
     records_dir: Path | None,
     full_rescan: bool = False,
 ) -> dict[str, int]:
-    """Incrementally index global speedrunigt/records/*.json once for all categories."""
-    if full_rescan:
-        conn.execute("DELETE FROM global_records")
+    """Incrementally archive global speedrunigt/records/*.json once for all categories.
 
+    Previously ingested records are retained permanently even if removed from disk.
+    """
     if records_dir is None or not records_dir.is_dir():
-        return {"total_files": 0, "parsed_files": 0, "skipped_files": 0, "error_files": 0}
+        conn.execute("UPDATE global_records SET on_disk = 0 WHERE on_disk = 1")
+        total_db = int(
+            conn.execute("SELECT COUNT(*) FROM global_records").fetchone()[0]
+        )
+        return {
+            "total_files": total_db,
+            "disk_files": 0,
+            "archived_files": total_db,
+            "parsed_files": 0,
+            "skipped_files": 0,
+            "error_files": 0,
+        }
 
     cached_rows = conn.execute(
-        "SELECT filename, mtime, size FROM global_records"
+        "SELECT filename, mtime, size, on_disk FROM global_records"
     ).fetchall()
-    cached_sig = {str(r["filename"]): (int(r["mtime"]), int(r["size"])) for r in cached_rows}
+    cached_sig = {
+        str(r["filename"]): (int(r["mtime"]), int(r["size"]), int(r["on_disk"]))
+        for r in cached_rows
+    }
 
     seen_names: set[str] = set()
     to_upsert: list[tuple[Any, ...]] = []
+    restored_on_disk: list[tuple[str]] = []
     parsed_count = 0
     skipped_count = 0
     error_count = 0
@@ -180,7 +195,15 @@ def sync_global_records(
 
             seen_names.add(entry.name)
             sig = (int(st.st_mtime), st.st_size)
-            if cached_sig.get(entry.name) == sig:
+            cached_entry = cached_sig.get(entry.name)
+            if (
+                not full_rescan
+                and cached_entry is not None
+                and cached_entry[0] == sig[0]
+                and cached_entry[1] == sig[1]
+            ):
+                if cached_entry[2] == 0:
+                    restored_on_disk.append((entry.name,))
                 skipped_count += 1
                 continue
 
@@ -248,11 +271,22 @@ def sync_global_records(
                     )
                 )
 
-    deleted_names = set(cached_sig.keys()) - seen_names
-    if deleted_names:
+    # Preserve entries for files removed from disk (mark on_disk = 0 instead of deleting)
+    missing_names = [
+        name
+        for name, entry in cached_sig.items()
+        if name not in seen_names and entry[2] == 1
+    ]
+    if missing_names:
         conn.executemany(
-            "DELETE FROM global_records WHERE filename = ?",
-            [(name,) for name in deleted_names],
+            "UPDATE global_records SET on_disk = 0 WHERE filename = ?",
+            [(name,) for name in missing_names],
+        )
+
+    if restored_on_disk:
+        conn.executemany(
+            "UPDATE global_records SET on_disk = 1 WHERE filename = ?",
+            restored_on_disk,
         )
 
     if to_upsert:
@@ -260,8 +294,8 @@ def sync_global_records(
             "INSERT INTO global_records "
             "(filename, mtime, size, valid, world_name, world_prefix, world_num, "
             "mc_version, is_hardcore, run_type, date_ms, date_only, is_completed, "
-            "duration_sec, furthest, splits_json, deaths, rods_collected) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "duration_sec, furthest, splits_json, deaths, rods_collected, on_disk) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) "
             "ON CONFLICT(filename) DO UPDATE SET "
             "mtime=excluded.mtime, size=excluded.size, valid=excluded.valid, "
             "world_name=excluded.world_name, world_prefix=excluded.world_prefix, "
@@ -270,12 +304,21 @@ def sync_global_records(
             "date_ms=excluded.date_ms, date_only=excluded.date_only, "
             "is_completed=excluded.is_completed, duration_sec=excluded.duration_sec, "
             "furthest=excluded.furthest, splits_json=excluded.splits_json, "
-            "deaths=excluded.deaths, rods_collected=excluded.rods_collected",
+            "deaths=excluded.deaths, rods_collected=excluded.rods_collected, on_disk=1",
             to_upsert,
         )
 
+    counts = conn.execute(
+        "SELECT COUNT(*) AS total, SUM(CASE WHEN on_disk = 0 THEN 1 ELSE 0 END) AS archived "
+        "FROM global_records"
+    ).fetchone()
+    total_db = int(counts["total"] or 0)
+    archived_db = int(counts["archived"] or 0)
+
     return {
-        "total_files": len(seen_names),
+        "total_files": total_db,
+        "disk_files": len(seen_names),
+        "archived_files": archived_db,
         "parsed_files": parsed_count,
         "skipped_files": skipped_count,
         "error_files": error_count,
@@ -401,6 +444,116 @@ def scan_live_saves(category: CategoryConfig) -> tuple[dict[int, dict[str, Any]]
         save_runs[wnum] = parsed
 
     return save_runs, max_save_w
+
+
+def sync_category_saves(
+    conn: sqlite3.Connection, category: CategoryConfig
+) -> tuple[dict[int, dict[str, Any]], int]:
+    """Scan live saves/ and merge-persist into save_runs so deleted saves are retained.
+
+    Returns ``(all_archived_save_runs, max_save_world_num)`` after merging.
+    """
+    cat_id = category.id
+    live_runs, max_live_w = scan_live_saves(category)
+
+    existing_rows = conn.execute(
+        "SELECT world_num, world_name, mc_version, is_hardcore, run_type, "
+        "date_ms, date, date_only, is_completed, duration_sec, furthest, "
+        "splits_json, deaths, rods_collected "
+        "FROM save_runs WHERE category_id = ?",
+        (cat_id,),
+    ).fetchall()
+
+    archived: dict[int, dict[str, Any]] = {}
+    max_cached_w = 0
+    for r in existing_rows:
+        wnum = int(r["world_num"])
+        max_cached_w = max(max_cached_w, wnum)
+        archived[wnum] = {
+            "world_num": wnum,
+            "world_name": str(r["world_name"]),
+            "mc_version": str(r["mc_version"] or ""),
+            "is_hardcore": int(r["is_hardcore"] or 0),
+            "run_type": str(r["run_type"] or ""),
+            "date_ms": int(r["date_ms"] or 0),
+            "date": str(r["date"]),
+            "date_only": str(r["date_only"]),
+            "is_completed": int(r["is_completed"] or 0),
+            "duration_sec": float(r["duration_sec"]),
+            "furthest": str(r["furthest"]),
+            "splits": json.loads(str(r["splits_json"])),
+            "deaths": int(r["deaths"] or 0),
+            "rods_collected": int(r["rods_collected"] or 0),
+        }
+
+    to_upsert: list[tuple[Any, ...]] = []
+    for wnum, incoming in live_runs.items():
+        prev = archived.get(wnum)
+        should_update = (
+            prev is None
+            or (bool(incoming["is_completed"]) and not bool(prev["is_completed"]))
+            or (
+                bool(incoming["is_completed"]) == bool(prev["is_completed"])
+                and (
+                    float(incoming["duration_sec"]) > float(prev["duration_sec"])
+                    or len(incoming["splits"]) > len(prev["splits"])
+                )
+            )
+        )
+        if should_update:
+            # Preserve any splits previously captured (e.g. play.log) if missing in incoming
+            if prev is not None:
+                merged_splits = dict(prev["splits"])
+                merged_splits.update(incoming["splits"])
+                incoming = {
+                    **incoming,
+                    "splits": merged_splits,
+                    "furthest": compute_furthest(merged_splits),
+                }
+            archived[wnum] = incoming
+            to_upsert.append(
+                (
+                    cat_id,
+                    wnum,
+                    str(incoming["world_name"]),
+                    str(incoming.get("mc_version") or ""),
+                    int(incoming.get("is_hardcore") or 0),
+                    str(incoming.get("run_type") or ""),
+                    int(incoming.get("date_ms") or 0),
+                    str(incoming["date"]),
+                    str(incoming["date_only"]),
+                    int(incoming.get("is_completed") or 0),
+                    float(incoming["duration_sec"]),
+                    str(incoming["furthest"]),
+                    json.dumps(incoming["splits"], ensure_ascii=False),
+                    int(incoming.get("deaths") or 0),
+                    int(incoming.get("rods_collected") or 0),
+                )
+            )
+
+    if to_upsert:
+        conn.executemany(
+            "INSERT INTO save_runs "
+            "(category_id, world_num, world_name, mc_version, is_hardcore, run_type, "
+            "date_ms, date, date_only, is_completed, duration_sec, furthest, "
+            "splits_json, deaths, rods_collected) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(category_id, world_num) DO UPDATE SET "
+            "world_name=excluded.world_name, mc_version=excluded.mc_version, "
+            "is_hardcore=excluded.is_hardcore, run_type=excluded.run_type, "
+            "date_ms=excluded.date_ms, date=excluded.date, date_only=excluded.date_only, "
+            "is_completed=excluded.is_completed, duration_sec=excluded.duration_sec, "
+            "furthest=excluded.furthest, splits_json=excluded.splits_json, "
+            "deaths=excluded.deaths, rods_collected=excluded.rods_collected",
+            to_upsert,
+        )
+
+    filtered_archived = {
+        wnum: rec
+        for wnum, rec in archived.items()
+        if matches_category_record_filters(rec, category)
+    }
+    return filtered_archived, max(max_live_w, max_cached_w)
 
 
 def read_atum_attempts(category: CategoryConfig) -> int:

@@ -315,3 +315,204 @@ def test_legacy_record_activity_estimation_and_mixed_month(tmp_path: Path) -> No
         assert m_map["2026-07"]["resets"] == 37
         assert m_map["2026-07"]["estimated"] == 35
         assert m_map["2026-07"]["played"] == 1
+
+
+def test_persistent_archive_survives_file_deletions_and_full_rescan(tmp_path: Path) -> None:
+    import shutil
+
+    rsg_inst = tmp_path / "instances" / "rsg" / ".minecraft"
+    records_dir = tmp_path / "records"
+    pb_dir = tmp_path / "archives" / "rsg"
+
+    (rsg_inst / "logs").mkdir(parents=True)
+    (rsg_inst / "hermes" / "world_logs").mkdir(parents=True)
+    (rsg_inst / "config" / "mcsr" / "atum").mkdir(parents=True)
+    records_dir.mkdir(parents=True)
+    (pb_dir / "15m00s_2026-08-01").mkdir(parents=True)
+    (pb_dir / "15m00s_2026-08-01" / "Random Speedrun #2.zip").write_bytes(b"zip")
+    (rsg_inst / "config" / "mcsr" / "atum" / "rsg-attempts.txt").write_text("500", encoding="utf-8")
+
+    # Log with #1, #2
+    log_path = rsg_inst / "logs" / "2026-08-01-1.log.gz"
+    with gzip.open(log_path, "wt", encoding="utf-8") as f:
+        f.write(
+            '[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #1"\n'
+            '[10:00:05] [Render thread/INFO]: Creating "Random Speedrun #2"\n'
+            "[10:00:10] [Server thread #2/INFO]: TestPlayer joined the game\n"
+        )
+
+    # Hermes complements #3
+    hermes_ts = int(datetime.fromisoformat("2026-08-01T11:00:00").timestamp() * 1000)
+    hermes_path = rsg_inst / "hermes" / "world_logs" / "2026-08-01.log"
+    hermes_path.write_text(
+        json.dumps(
+            {
+                "type": "seedqueue_create",
+                "time": hermes_ts,
+                "world": {"path": "saves/Random Speedrun #3"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Global record for #2 (clear)
+    rec_path = records_dir / "w2.json"
+    rec_path.write_text(
+        _make_record_json(
+            world_name="Random Speedrun #2",
+            date_iso="2026-08-01",
+            is_completed=True,
+            final_igt_ms=900_000,
+            timelines=[{"name": "enter_nether", "igt": 120_000}],
+        ),
+        encoding="utf-8",
+    )
+
+    # Live save-only run #4 with hermes/play.log bastion enrichment (no global record!)
+    save_dir = rsg_inst / "saves" / "Random Speedrun #4"
+    (save_dir / "speedrunigt").mkdir(parents=True)
+    (save_dir / "hermes").mkdir(parents=True)
+    (save_dir / "speedrunigt" / "record.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #4",
+            date_iso="2026-08-01",
+            is_completed=False,
+            final_igt_ms=200_000,
+            timelines=[{"name": "enter_nether", "igt": 100_000}],
+        ),
+        encoding="utf-8",
+    )
+    (save_dir / "hermes" / "play.log").write_text(
+        json.dumps(
+            {
+                "type": "advancement",
+                "speedrunigt": {"igt": 180_000},
+                "data": {"id": "minecraft:nether/find_bastion"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "data" / "cache.db"
+    cfg = McsrConfig(
+        app=AppSettings(
+            player_name="TestPlayer",
+            global_records_dir=str(records_dir),
+            db_path=str(db_path),
+        ),
+        categories=[
+            CategoryConfig(
+                id="rsg",
+                label="RSG",
+                instance_dir=str(rsg_inst),
+                pb_archive_dir=str(pb_dir),
+                world_prefix="Random Speedrun",
+                uses_seedqueue=True,
+                hardcore_filter="exclude",
+                records_filter_mode="log_matched",
+            ),
+        ],
+    )
+
+    # 1. Initial sync ingests everything
+    s1 = sync_categories(cfg)
+    c1 = s1["categories"][0]
+    assert c1["activity"]["total_resets"] == 3
+    assert c1["activity"]["total_played"] == 1
+    assert c1["activity"]["pb_count"] == 1
+    assert c1["run_reach"]["total_worlds"] == 500
+    assert c1["run_reach"]["runs_count"] == 2  # #2 (record_json) + #4 (save)
+
+    # 2. Delete ALL source files from disk (logs, hermes, records, saves, pb archive, atum)
+    log_path.unlink()
+    hermes_path.unlink()
+    rec_path.unlink()
+    shutil.rmtree(save_dir)
+    shutil.rmtree(pb_dir)
+    (rsg_inst / "config" / "mcsr" / "atum" / "rsg-attempts.txt").unlink()
+
+    # 3. Incremental sync AND full_rescan must preserve every ingested datum!
+    for full in (False, True):
+        s_after = sync_categories(cfg, full_rescan=full)
+        c_after = s_after["categories"][0]
+        assert s_after["global_records"]["total_files"] == 1
+        assert s_after["global_records"]["archived_files"] == 1
+        assert c_after["logs"]["total_files"] == 1
+        assert c_after["logs"]["archived_files"] == 1
+        assert c_after["hermes"]["total_files"] == 1
+        assert c_after["hermes"]["archived_files"] == 1
+        assert c_after["activity"]["total_resets"] == 3
+        assert c_after["activity"]["total_played"] == 1
+        assert c_after["activity"]["hermes_complemented"] == 1
+        assert c_after["activity"]["pb_count"] == 1
+        assert c_after["run_reach"]["total_worlds"] == 500
+        assert c_after["run_reach"]["runs_count"] == 2
+
+    with get_connection(db_path) as conn:
+        runs = get_runs_report(conn, cfg.categories[0])
+        r4 = next(r for r in runs["runs"] if r["world_num"] == 4)
+        assert r4["source"] == "save"
+        assert "bastion_in" in r4["splits"]
+        act = get_activity_report(conn, cfg.categories[0])
+        assert act["summary"]["total_resets"] == 3
+        assert act["summary"]["pb_total_count"] == 1
+
+
+def test_latest_log_overwrite_without_rotation_is_archived(tmp_path: Path) -> None:
+    import os
+
+    rsg_inst = tmp_path / "instances" / "rsg" / ".minecraft"
+    (rsg_inst / "logs").mkdir(parents=True)
+    db_path = tmp_path / "data" / "cache.db"
+    cfg = McsrConfig(
+        app=AppSettings(player_name="TestPlayer", db_path=str(db_path)),
+        categories=[
+            CategoryConfig(
+                id="rsg",
+                label="RSG",
+                instance_dir=str(rsg_inst),
+                world_prefix="Random Speedrun",
+                uses_seedqueue=True,
+                records_filter_mode="log_matched",
+            )
+        ],
+    )
+
+    latest = rsg_inst / "logs" / "latest.log"
+    latest.write_text(
+        '[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #10"\n'
+        '[10:00:05] [Render thread/INFO]: Creating "Random Speedrun #11"\n',
+        encoding="utf-8",
+    )
+    os.utime(latest, (1_785_600_000, 1_785_600_000))
+    s1 = sync_categories(cfg)
+    assert s1["categories"][0]["activity"]["total_resets"] == 2
+
+    # Crash overwrite: latest.log replaced with #12, #13 without creating a .log.gz!
+    latest.write_text(
+        '[11:00:00] [Render thread/INFO]: Creating "Random Speedrun #12"\n'
+        '[11:00:05] [Render thread/INFO]: Creating "Random Speedrun #13"\n',
+        encoding="utf-8",
+    )
+    os.utime(latest, (1_785_603_600, 1_785_603_600))
+    s2 = sync_categories(cfg)
+    assert s2["categories"][0]["activity"]["total_resets"] == 4
+    assert s2["categories"][0]["logs"]["archived_files"] == 1
+
+    # Normal rotation: #12, #13 moved into .log.gz and new latest.log has #14
+    with gzip.open(rsg_inst / "logs" / "2026-08-01-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(
+            '[11:00:00] [Render thread/INFO]: Creating "Random Speedrun #12"\n'
+            '[11:00:05] [Render thread/INFO]: Creating "Random Speedrun #13"\n'
+        )
+    latest.write_text(
+        '[12:00:00] [Render thread/INFO]: Creating "Random Speedrun #14"\n',
+        encoding="utf-8",
+    )
+    os.utime(latest, (1_785_607_200, 1_785_607_200))
+    s3 = sync_categories(cfg)
+    assert s3["categories"][0]["activity"]["total_resets"] == 5
+    # Normal rotation must NOT create an extra archived latest snapshot
+    assert s3["categories"][0]["logs"]["archived_files"] == 1

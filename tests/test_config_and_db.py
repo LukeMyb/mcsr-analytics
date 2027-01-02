@@ -17,6 +17,7 @@ from mcsr_analytics.config import (
 )
 from mcsr_analytics.db import (
     SCHEMA_VERSION,
+    backup_db_daily,
     get_connection,
     get_schema_version,
     init_db,
@@ -123,10 +124,16 @@ def test_db_init_and_purge_category(tmp_path: Path) -> None:
         "hermes_files",
         "hermes_world_events",
         "global_records",
+        "save_runs",
         "category_daily_activity",
         "category_pbs",
         "category_runs",
     }.issubset(tables)
+
+    backup_1 = backup_db_daily(db_path, max_backups=2)
+    assert backup_1 is not None and backup_1.is_file()
+    # Second call on the same day is a no-op
+    assert backup_db_daily(db_path, max_backups=2) is None
 
     with get_connection(db_path) as conn:
         conn.execute(

@@ -164,14 +164,17 @@ def rebuild_category_activity(
         conn, category, first_log_date, first_log_min_w
     )
 
-    # 3. Scan PB archives and persist into category_pbs
+    # 3. Scan PB archives and upsert into category_pbs (never delete archived PBs)
     pbs = scan_pb_archives(category.pb_archive_path)
-    conn.execute("DELETE FROM category_pbs WHERE category_id = ?", (cat_id,))
     if pbs:
         conn.executemany(
             "INSERT INTO category_pbs "
             "(category_id, dir_name, date, time_str, time_label, time_sec, world_num) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(category_id, dir_name) DO UPDATE SET "
+            "date=excluded.date, time_str=excluded.time_str, "
+            "time_label=excluded.time_label, time_sec=excluded.time_sec, "
+            "world_num=COALESCE(excluded.world_num, category_pbs.world_num)",
             [
                 (
                     cat_id,
@@ -185,6 +188,11 @@ def rebuild_category_activity(
                 for p in pbs
             ],
         )
+    pb_total = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM category_pbs WHERE category_id = ?", (cat_id,)
+        ).fetchone()[0]
+    )
 
     # 4. Materialize continuous daily series into category_daily_activity
     conn.execute("DELETE FROM category_daily_activity WHERE category_id = ?", (cat_id,))
@@ -197,7 +205,7 @@ def rebuild_category_activity(
             "active_days": 0,
             "hermes_complemented": hermes_comp_total,
             "legacy_estimated": 0,
-            "pb_count": len(pbs),
+            "pb_count": pb_total,
         }
 
     start_date = min(all_active_dates)
@@ -276,7 +284,7 @@ def rebuild_category_activity(
         "active_days": active_days,
         "hermes_complemented": hermes_comp_total,
         "legacy_estimated": legacy_est_total,
-        "pb_count": len(pbs),
+        "pb_count": pb_total,
     }
 
 

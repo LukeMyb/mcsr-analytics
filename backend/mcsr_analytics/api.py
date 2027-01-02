@@ -27,7 +27,12 @@ from mcsr_analytics.config import (
     save_config,
     update_category,
 )
-from mcsr_analytics.db import get_connection, init_db, purge_category_data
+from mcsr_analytics.db import (
+    get_connection,
+    init_db,
+    migrate_category_id,
+    purge_category_data,
+)
 from mcsr_analytics.parsers.common import STAGE_ORDER, fmt_mmss
 from mcsr_analytics.services.activity import get_activity_report
 from mcsr_analytics.services.run_reach import get_runs_report
@@ -37,8 +42,6 @@ from mcsr_analytics.services.target_splits import (
     get_or_calculate_target_splits,
 )
 from mcsr_analytics.session import SessionTracker
-
-PARSING_SENSITIVE_FIELDS = ("id", "instance_dir", "world_prefix", "uses_seedqueue")
 
 
 class SyncRequest(BaseModel):
@@ -287,18 +290,12 @@ def create_app(
 
             save_config(new_cfg, cfg_path)
 
-            # Purge cached rows if parsing-relevant settings changed so next sync is clean
-            parsing_changed = any(
-                getattr(prev, field) != getattr(category, field)
-                for field in PARSING_SENSITIVE_FIELDS
-            )
+            # Preserve archived data on category edits; migrate category_id if renamed
             db_path = Path(new_cfg.app.db_path)
             init_db(db_path)
-            if parsing_changed:
+            if category.id != category_id:
                 with get_connection(db_path) as conn:
-                    purge_category_data(conn, category_id)
-                    if category.id != category_id:
-                        purge_category_data(conn, category.id)
+                    migrate_category_id(conn, category_id, category.id)
 
             states = _load_sync_states(db_path)
             return _enrich_category(category, states)

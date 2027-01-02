@@ -20,7 +20,7 @@ from mcsr_analytics.parsers.logs import _sort_key_filename
 from mcsr_analytics.parsers.records import (
     matches_category_record_filters,
     read_atum_attempts,
-    scan_live_saves,
+    sync_category_saves,
 )
 from mcsr_analytics.services.pb_choke import detect_pb_chokes
 
@@ -216,8 +216,8 @@ def rebuild_category_runs(
         ):
             runs_by_w[wnum] = candidate
 
-    # 2. Overlay live saves/<world_prefix> #N/
-    save_runs, max_save_w = scan_live_saves(category)
+    # 2. Overlay live + archived saves/<world_prefix> #N/ (persisted in save_runs)
+    save_runs, max_save_w = sync_category_saves(conn, category)
     for wnum, srec in save_runs.items():
         candidate = _record_row_to_run(srec, "save")
         existing = runs_by_w.get(wnum)
@@ -300,10 +300,22 @@ def rebuild_category_runs(
             r["is_pb"] = True
             pb_count += 1
 
+    prev_state = conn.execute(
+        "SELECT total_worlds, max_log_wid, atum_attempts "
+        "FROM category_sync_state WHERE category_id = ?",
+        (cat_id,),
+    ).fetchone()
+    prev_total_worlds = int(prev_state["total_worlds"]) if prev_state else 0
+    prev_max_log_wid = int(prev_state["max_log_wid"]) if prev_state else 0
+    prev_atum_attempts = int(prev_state["atum_attempts"]) if prev_state else 0
+
+    eff_max_log_wid = max(max_log_wid, prev_max_log_wid)
+    eff_atum_attempts = max(atum_attempts, prev_atum_attempts)
     total_worlds = max(
-        max_log_wid,
+        prev_total_worlds,
+        eff_max_log_wid,
         max_save_w,
-        atum_attempts,
+        eff_atum_attempts,
         runs_sorted[-1]["world_num"] if runs_sorted else 0,
     )
 
@@ -346,8 +358,8 @@ def rebuild_category_runs(
 
     return {
         "total_worlds": total_worlds,
-        "max_log_wid": max_log_wid,
-        "atum_attempts": atum_attempts,
+        "max_log_wid": eff_max_log_wid,
+        "atum_attempts": eff_atum_attempts,
         "runs_count": len(runs_sorted),
         "pb_count": pb_count,
         "stage_counts": stage_counts,
