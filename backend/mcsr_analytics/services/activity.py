@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -12,6 +13,9 @@ from mcsr_analytics.config import CategoryConfig
 from mcsr_analytics.parsers.logs import _sort_key_filename
 from mcsr_analytics.parsers.pb_archives import format_pb_time, scan_pb_archives
 from mcsr_analytics.services.pb_choke import detect_pb_chokes
+from mcsr_analytics.services.world_normalizer import build_world_normalizer
+
+_RE_HERMES_TS = re.compile(r"^worlds_(\d+)\.log$")
 
 
 def load_merged_category_pbs(
@@ -190,6 +194,7 @@ def rebuild_category_activity(
 ) -> dict[str, Any]:
     """Recompute materialized daily activity & PBs from cached log + hermes + legacy records."""
     cat_id = category.id
+    normalizer = build_world_normalizer(conn, category)
 
     # 1. Load cached log events in chronological file order
     log_rows = conn.execute(
@@ -209,16 +214,29 @@ def rebuild_category_activity(
     seen_world_nums: set[int] = set()
 
     for r in log_rows_sorted:
-        wnum = int(r["world_num"])
         cdate = r["created_date"]
-        if cdate and wnum not in seen_world_nums:
-            seen_world_nums.add(wnum)
-            daily_resets[date.fromisoformat(str(cdate))].add(wnum)
+        if cdate:
+            wnum = normalizer.map_log_world(
+                str(r["filename"]),
+                int(r["world_num"]),
+                is_creation=True,
+                event_date=str(cdate),
+            )
+            if wnum not in seen_world_nums:
+                seen_world_nums.add(wnum)
+                daily_resets[date.fromisoformat(str(cdate))].add(wnum)
 
     for r in log_rows_sorted:
-        wnum = int(r["world_num"])
-        if int(r["joined"]) == 1 and wnum in seen_world_nums and r["played_date"]:
-            daily_played[date.fromisoformat(str(r["played_date"]))].add(wnum)
+        if int(r["joined"]) == 1 and r["played_date"]:
+            pdate = str(r["played_date"])
+            wnum = normalizer.map_log_world(
+                str(r["filename"]),
+                int(r["world_num"]),
+                is_creation=bool(r["created_date"]),
+                event_date=pdate,
+            )
+            if wnum in seen_world_nums:
+                daily_played[date.fromisoformat(pdate)].add(wnum)
 
     sess_rows = conn.execute(
         "SELECT event_date, COUNT(*) AS cnt FROM log_file_sessions "
@@ -239,8 +257,12 @@ def rebuild_category_activity(
     hermes_sessions_by_file: dict[str, set[date]] = defaultdict(set)
     for hr in hermes_rows:
         fname = str(hr["filename"])
-        wnum = int(hr["world_num"])
-        ev_date = date.fromisoformat(str(hr["event_date"]))
+        raw_w = int(hr["world_num"])
+        ev_date_str = str(hr["event_date"])
+        mh_ts = _RE_HERMES_TS.match(fname)
+        hermes_ms = int(mh_ts.group(1)) if mh_ts else None
+        wnum = normalizer.map_dated_world(ev_date_str, raw_w, date_ms=hermes_ms)
+        ev_date = date.fromisoformat(ev_date_str)
         entered = int(hr["entered"])
         if wnum not in seen_world_nums:
             seen_world_nums.add(wnum)
@@ -281,7 +303,11 @@ def rebuild_category_activity(
                     p["time_str"],
                     p["time_label"],
                     p["time_sec"],
-                    p["world_num"],
+                    (
+                        normalizer.map_dated_world(p["date"], int(p["world_num"]))
+                        if p["world_num"] is not None
+                        else None
+                    ),
                 )
                 for p in pbs
             ],

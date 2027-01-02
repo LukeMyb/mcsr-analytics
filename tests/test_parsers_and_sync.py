@@ -878,3 +878,249 @@ def test_1_15_2_profile_stages_and_village_runs(tmp_path: Path) -> None:
     assert vill_stat["count"] == 2
     assert vill_stat["pct_of_nether"] is None
 
+
+def test_world_number_normalization_mid_history_jump_and_revert(tmp_path: Path) -> None:
+    """Mid-history counter jump (e.g. cloned instance) + later revert aligns to continuous IDs."""
+    inst = tmp_path / "instances" / "hhh" / ".minecraft"
+    (inst / "logs").mkdir(parents=True)
+    (inst / "hermes" / "world_logs").mkdir(parents=True)
+    (inst / "config" / "mcsr" / "atum").mkdir(parents=True)
+    (inst / "config" / "mcsr" / "atum" / "rsg-attempts.txt").write_text("30", encoding="utf-8")
+
+    # Epoch 0: 2026-09-26 -> #1..#10 (run on #5)
+    with gzip.open(inst / "logs" / "2026-09-26-1.log.gz", "wt", encoding="utf-8") as f:
+        for w in range(1, 11):
+            f.write(f'[10:00:{w:02d}] [Render thread/INFO]: Creating "Random Speedrun #{w}"\n')
+        f.write("[10:01:00] [Server thread #5/INFO]: TestPlayer joined the game\n")
+        f.write("[10:03:00] [Server thread #5/INFO]: TestPlayer has made the advancement [We Need to Go Deeper]\n")
+
+    # Epoch 1 (jumped +9990): 2026-10-26 (#10001..#10005) & 2026-12-10-1 (#10006..#10010, run on #10008)
+    with gzip.open(inst / "logs" / "2026-10-26-1.log.gz", "wt", encoding="utf-8") as f:
+        for w in range(10001, 10006):
+            f.write(f'[10:00:{w - 10000:02d}] [Render thread/INFO]: Creating "Random Speedrun #{w}"\n')
+    with gzip.open(inst / "logs" / "2026-12-10-1.log.gz", "wt", encoding="utf-8") as f:
+        for w in range(10006, 10011):
+            f.write(f'[10:00:{w - 10000:02d}] [Render thread/INFO]: Creating "Random Speedrun #{w}"\n')
+        f.write("[10:01:00] [Server thread #10008/INFO]: TestPlayer joined the game\n")
+        f.write("[10:03:00] [Server thread #10008/INFO]: TestPlayer has made the advancement [We Need to Go Deeper]\n")
+
+    # Hermes duplicate of jumped #10008 on 2026-12-10 must deduplicate after normalization
+    h_ts = int(datetime.fromisoformat("2026-12-10T10:01:00").timestamp() * 1000)
+    (inst / "hermes" / "world_logs" / f"worlds_{h_ts}.log").write_text(
+        json.dumps(
+            {
+                "type": "seedqueue_create",
+                "time": h_ts,
+                "world": {"path": "saves/Random Speedrun #10008"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Epoch 2 (reverted same day 2026-12-10-2): #21..#30 (run on #25)
+    with gzip.open(inst / "logs" / "2026-12-10-2.log.gz", "wt", encoding="utf-8") as f:
+        for w in range(21, 31):
+            f.write(f'[15:00:{w - 20:02d}] [Render thread/INFO]: Creating "Random Speedrun #{w}"\n')
+        f.write("[15:01:00] [Server thread #25/INFO]: TestPlayer joined the game\n")
+        f.write("[15:03:00] [Server thread #25/INFO]: TestPlayer has made the advancement [We Need to Go Deeper]\n")
+
+    db_path = tmp_path / "data" / "cache.db"
+    cat = CategoryConfig(
+        id="hhh",
+        label="HHH",
+        instance_dir=str(inst),
+        world_prefix="Random Speedrun",
+        uses_seedqueue=True,
+        hardcore_filter="only",
+        records_filter_mode="log_matched",
+    )
+    cfg = McsrConfig(
+        app=AppSettings(player_name="TestPlayer", db_path=str(db_path)),
+        categories=[cat],
+    )
+    res = sync_categories(cfg)
+    c_res = res["categories"][0]
+
+    assert c_res["activity"]["total_resets"] == 30
+    assert c_res["activity"]["hermes_complemented"] == 0
+    assert c_res["run_reach"]["total_worlds"] == 30
+    assert c_res["run_reach"]["max_log_wid"] == 30
+
+    with get_connection(db_path) as conn:
+        act = get_activity_report(conn, cat)
+        by_date = {r["date"]: r for r in act["records"]}
+        assert (by_date["2026-09-26"]["min_num"], by_date["2026-09-26"]["max_num"]) == (1, 10)
+        assert (by_date["2026-10-26"]["min_num"], by_date["2026-10-26"]["max_num"]) == (11, 15)
+        assert (by_date["2026-12-10"]["min_num"], by_date["2026-12-10"]["max_num"]) == (16, 30)
+
+        runs = get_runs_report(conn, cat)
+        assert runs["total_worlds"] == 30
+        assert [(r["world_num"], r["world_name"]) for r in runs["runs"]] == [
+            (5, "Random Speedrun #5"),
+            (18, "Random Speedrun #18 (元 #10008)"),
+            (25, "Random Speedrun #25"),
+        ]
+
+
+def test_world_number_normalization_initial_offset_fix_and_future_overlap(
+    tmp_path: Path,
+) -> None:
+    """Fixing an inherited initial offset via rsg-attempts.txt normalizes history & prevents future collisions."""
+    inst = tmp_path / "instances" / "hhh2" / ".minecraft"
+    records_dir = tmp_path / "records"
+    pb_dir = tmp_path / "archives" / "hhh2"
+    (inst / "logs").mkdir(parents=True)
+    (inst / "config" / "mcsr" / "atum").mkdir(parents=True)
+    records_dir.mkdir(parents=True)
+    (pb_dir / "hhh-1.15.2_1h01m33s_2026-12-28").mkdir(parents=True)
+    (
+        pb_dir
+        / "hhh-1.15.2_1h01m33s_2026-12-28"
+        / "Random Speedrun #2600.zip"
+    ).write_bytes(b"zip")
+
+    # Initial inherited offset (+2510): raw #2511..#2610 (100 worlds), PB clear on raw #2600
+    with gzip.open(inst / "logs" / "2026-12-28-1.log.gz", "wt", encoding="utf-8") as f:
+        for w in range(2511, 2611):
+            f.write(f'[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #{w}"\n')
+        f.write("[10:01:00] [Server thread #2600/INFO]: TestPlayer joined the game\n")
+        f.write("[10:15:00] [Server thread #2600/INFO]: TestPlayer has made the advancement [We Need to Go Deeper]\n")
+
+    (records_dir / "old_2600.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #2600",
+            date_iso="2026-12-28",
+            mc_version="1.15.2",
+            is_hardcore=True,
+            is_completed=True,
+            final_igt_ms=3_693_000,
+            timelines=[{"name": "enter_nether", "igt": 840_000}],
+        ),
+        encoding="utf-8",
+    )
+
+    atum_file = inst / "config" / "mcsr" / "atum" / "rsg-attempts.txt"
+    atum_file.write_text("2610", encoding="utf-8")
+
+    db_path = tmp_path / "data" / "cache.db"
+    cat = CategoryConfig(
+        id="hhh-1.15.2",
+        label="HHH(1.15.2)",
+        instance_dir=str(inst),
+        pb_archive_dir=str(pb_dir),
+        mc_version="1.15.2",
+        world_prefix="Random Speedrun",
+        uses_seedqueue=True,
+        hardcore_filter="only",
+        records_filter_mode="log_matched",
+    )
+    cfg = McsrConfig(
+        app=AppSettings(
+            player_name="TestPlayer",
+            global_records_dir=str(records_dir),
+            db_path=str(db_path),
+        ),
+        categories=[cat],
+    )
+
+    # 1. Before editing rsg-attempts.txt: raw values as-is
+    s1 = sync_categories(cfg)
+    assert s1["categories"][0]["run_reach"]["total_worlds"] == 2610
+
+    # 2. Rewrite rsg-attempts.txt from 2610 -> 100 (actual count) BEFORE any new session
+    atum_file.write_text("100", encoding="utf-8")
+    s2 = sync_categories(cfg)
+    c2 = s2["categories"][0]
+    assert c2["activity"]["total_resets"] == 100
+    assert c2["run_reach"]["total_worlds"] == 100
+    assert c2["run_reach"]["atum_attempts"] == 100
+
+    with get_connection(db_path) as conn:
+        act2 = get_activity_report(conn, cat)
+        assert act2["records"][0]["min_num"] == 1
+        assert act2["records"][0]["max_num"] == 100
+        assert act2["pbs"][0]["world_num"] == 90
+
+        runs2 = get_runs_report(conn, cat)
+        assert runs2["total_worlds"] == 100
+        assert [(r["world_num"], r["world_name"]) for r in runs2["runs"]] == [
+            (90, "Random Speedrun #90 (元 #2600)")
+        ]
+
+    # 3. Later session starts at #101 and reaches #2605 (overlapping old raw #2511..#2605!)
+    #    including a brand-new clear on raw #2600!
+    with gzip.open(inst / "logs" / "2027-01-05-1.log.gz", "wt", encoding="utf-8") as f:
+        for w in range(101, 2606):
+            f.write(f'[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #{w}"\n')
+        f.write("[11:00:00] [Server thread #2600/INFO]: TestPlayer joined the game\n")
+        f.write("[11:10:00] [Server thread #2600/INFO]: TestPlayer has made the advancement [We Need to Go Deeper]\n")
+    (records_dir / "new_2600.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #2600",
+            date_iso="2027-01-05",
+            mc_version="1.15.2",
+            is_hardcore=True,
+            is_completed=True,
+            final_igt_ms=2_400_000,
+            timelines=[{"name": "enter_nether", "igt": 600_000}],
+        ),
+        encoding="utf-8",
+    )
+    atum_file.write_text("2605", encoding="utf-8")
+
+    s3 = sync_categories(cfg)
+    c3 = s3["categories"][0]
+    # All 100 old worlds + 2505 new worlds counted with ZERO dropped resets!
+    assert c3["activity"]["total_resets"] == 2605
+    assert c3["run_reach"]["total_worlds"] == 2605
+
+    with get_connection(db_path) as conn:
+        runs3 = get_runs_report(conn, cat)
+        assert [(r["world_num"], r["world_name"], r["is_pb"]) for r in runs3["runs"]] == [
+            (90, "Random Speedrun #90 (元 #2600)", True),
+            (2600, "Random Speedrun #2600", True),
+        ]
+
+
+def test_world_number_normalization_preserves_legitimate_missing_log_gap(
+    tmp_path: Path,
+) -> None:
+    """A forward gap from a deleted log (without any backward revert) must NOT be shifted."""
+    inst = tmp_path / "instances" / "rsg" / ".minecraft"
+    (inst / "logs").mkdir(parents=True)
+    (inst / "config" / "mcsr" / "atum").mkdir(parents=True)
+    (inst / "config" / "mcsr" / "atum" / "rsg-attempts.txt").write_text("520", encoding="utf-8")
+
+    with gzip.open(inst / "logs" / "2026-08-01-1.log.gz", "wt", encoding="utf-8") as f:
+        for w in range(1, 101):
+            f.write(f'[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #{w}"\n')
+    with gzip.open(inst / "logs" / "2026-08-05-1.log.gz", "wt", encoding="utf-8") as f:
+        for w in range(501, 521):
+            f.write(f'[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #{w}"\n')
+        f.write("[10:01:00] [Server thread #510/INFO]: TestPlayer joined the game\n")
+        f.write("[10:03:00] [Server thread #510/INFO]: TestPlayer has made the advancement [We Need to Go Deeper]\n")
+
+    db_path = tmp_path / "data" / "cache.db"
+    cat = CategoryConfig(
+        id="rsg",
+        label="RSG",
+        instance_dir=str(inst),
+        world_prefix="Random Speedrun",
+        uses_seedqueue=True,
+        records_filter_mode="log_matched",
+    )
+    cfg = McsrConfig(
+        app=AppSettings(player_name="TestPlayer", db_path=str(db_path)),
+        categories=[cat],
+    )
+    res = sync_categories(cfg)
+    assert res["categories"][0]["activity"]["total_resets"] == 120
+    assert res["categories"][0]["run_reach"]["total_worlds"] == 520
+
+    with get_connection(db_path) as conn:
+        runs = get_runs_report(conn, cat)
+        assert [(r["world_num"], r["world_name"]) for r in runs["runs"]] == [
+            (510, "Random Speedrun #510")
+        ]
+

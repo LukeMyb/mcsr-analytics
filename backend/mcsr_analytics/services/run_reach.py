@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Sequence
@@ -24,63 +25,95 @@ from mcsr_analytics.parsers.records import (
     sync_category_saves,
 )
 from mcsr_analytics.services.pb_choke import detect_pb_chokes
+from mcsr_analytics.services.world_normalizer import (
+    WorldNumberNormalizer,
+    build_world_normalizer,
+    format_normalized_world_name,
+    resolve_effective_atum_attempts,
+)
+
+_RE_HERMES_TS = re.compile(r"^worlds_(\d+)\.log$")
 
 
 def _load_category_world_evidence(
-    conn: sqlite3.Connection, category_id: str
+    conn: sqlite3.Connection,
+    category_id: str,
+    normalizer: WorldNumberNormalizer,
 ) -> dict[str, Any]:
-    """Load world-level ownership evidence for a category from SQLite."""
+    """Load world-level ownership evidence (raw IDs) and normalized max_wid from SQLite."""
     joined_dates: dict[int, set[str]] = defaultdict(set)
     max_wid = 0
 
     for row in conn.execute(
-        "SELECT world_num, created_date, played_date, joined FROM log_world_events "
+        "SELECT filename, world_num, created_date, played_date, joined FROM log_world_events "
         "WHERE category_id = ?",
         (category_id,),
     ):
-        w = int(row["world_num"])
-        max_wid = max(max_wid, w)
+        raw_w = int(row["world_num"])
+        cdate = str(row["created_date"]) if row["created_date"] else None
+        pdate = str(row["played_date"]) if row["played_date"] else None
+        norm_w = normalizer.map_log_world(
+            str(row["filename"]),
+            raw_w,
+            is_creation=bool(cdate),
+            event_date=cdate or pdate,
+        )
+        max_wid = max(max_wid, norm_w)
         if int(row["joined"] or 0) == 1:
-            if row["created_date"]:
-                joined_dates[w].add(str(row["created_date"]))
-            if row["played_date"]:
-                joined_dates[w].add(str(row["played_date"]))
+            if cdate:
+                joined_dates[raw_w].add(cdate)
+            if pdate:
+                joined_dates[raw_w].add(pdate)
 
     for row in conn.execute(
-        "SELECT world_num, event_date, entered FROM hermes_world_events WHERE category_id = ?",
+        "SELECT filename, world_num, event_date, entered FROM hermes_world_events WHERE category_id = ?",
         (category_id,),
     ):
-        w = int(row["world_num"])
-        max_wid = max(max_wid, w)
-        if int(row["entered"] or 0) == 1 and row["event_date"]:
-            joined_dates[w].add(str(row["event_date"]))
+        raw_w = int(row["world_num"])
+        ev_date = str(row["event_date"]) if row["event_date"] else None
+        mh_ts = _RE_HERMES_TS.match(str(row["filename"]))
+        hermes_ms = int(mh_ts.group(1)) if mh_ts else None
+        norm_w = normalizer.map_dated_world(ev_date, raw_w, date_ms=hermes_ms)
+        max_wid = max(max_wid, norm_w)
+        if int(row["entered"] or 0) == 1 and ev_date:
+            joined_dates[raw_w].add(ev_date)
 
-    log_runs = _load_merged_log_runs(conn, category_id)
-    for w, lr in log_runs.items():
-        max_wid = max(max_wid, w)
+    log_runs = _load_merged_log_runs(conn, category_id, normalizer)
+    log_runs_by_raw: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for norm_w, lr in log_runs.items():
+        max_wid = max(max_wid, norm_w)
+        raw_w = int(lr["raw_world_num"])
+        log_runs_by_raw[raw_w].append(lr)
         r_date = str(lr.get("date") or "")[:10]
         if r_date:
-            joined_dates[w].add(r_date)
+            joined_dates[raw_w].add(r_date)
 
     save_dates: dict[int, set[str]] = defaultdict(set)
     for row in conn.execute(
-        "SELECT world_num, date_only FROM save_runs WHERE category_id = ?",
+        "SELECT world_num, date_only, date_ms FROM save_runs WHERE category_id = ?",
         (category_id,),
     ):
-        w = int(row["world_num"])
-        max_wid = max(max_wid, w)
-        save_dates[w].add(str(row["date_only"] or ""))
+        raw_w = int(row["world_num"])
+        d_only = str(row["date_only"] or "")
+        norm_w = normalizer.map_dated_world(
+            d_only or None, raw_w, date_ms=int(row["date_ms"] or 0) or None
+        )
+        max_wid = max(max_wid, norm_w)
+        save_dates[raw_w].add(d_only)
 
     return {
         "joined_dates": joined_dates,
         "log_runs": log_runs,
+        "log_runs_by_raw": log_runs_by_raw,
         "save_dates": save_dates,
         "max_wid": max_wid,
     }
 
 
 def _load_merged_log_runs(
-    conn: sqlite3.Connection, category_id: str
+    conn: sqlite3.Connection,
+    category_id: str,
+    normalizer: WorldNumberNormalizer,
 ) -> dict[int, dict[str, Any]]:
     rows = conn.execute(
         "SELECT filename, world_num, run_date, join_ts, last_ts, "
@@ -95,13 +128,17 @@ def _load_merged_log_runs(
 
     merged: dict[int, dict[str, Any]] = {}
     for r in rows_sorted:
-        wnum = int(r["world_num"])
+        fname = str(r["filename"])
+        raw_w = int(r["world_num"])
+        r_date = str(r["run_date"] or "")
+        norm_w = normalizer.map_log_world(fname, raw_w, event_date=r_date or None)
         splits = json.loads(str(r["splits_json"]))
-        existing = merged.get(wnum)
+        existing = merged.get(norm_w)
         if existing is None:
-            merged[wnum] = {
-                "world_num": wnum,
-                "date": str(r["run_date"] or ""),
+            merged[norm_w] = {
+                "world_num": norm_w,
+                "raw_world_num": raw_w,
+                "date": r_date,
                 "join_ts": int(r["join_ts"]) if r["join_ts"] is not None else 0,
                 "last_ts": int(r["last_ts"]) if r["last_ts"] is not None else 0,
                 "splits": dict(splits),
@@ -218,22 +255,28 @@ def _score_record_ownership(
             return (5, 2 if s_diff == 0 else 1, 3, 0, hc_exact)
 
     # Tier 4: Played world with parsed log_runs entry within +-1 day (midnight rollover)
-    log_runs: dict[int, dict[str, Any]] = evidence["log_runs"]
-    lr = log_runs.get(wnum)
-    if lr is not None and date_only:
-        lr_date = str(lr.get("date") or "")[:10]
-        lr_diff = _min_day_diff(date_only, {lr_date} if lr_date else set())
-        if lr_diff is not None and lr_diff <= 1:
-            date_bonus = 2 if lr_diff == 0 else 1
-            time_bonus = _score_log_run_time_proximity(
-                int(rec.get("date_ms") or 0),
-                float(rec.get("duration_sec") or 0.0),
-                lr,
-            )
-            rec_splits = set((rec.get("splits") or {}).keys())
-            lr_splits = set((lr.get("splits") or {}).keys())
-            split_overlap = len(rec_splits & lr_splits)
-            return (4, date_bonus, time_bonus, split_overlap, hc_exact)
+    log_runs_by_raw: dict[int, list[dict[str, Any]]] = evidence["log_runs_by_raw"]
+    lr_candidates = log_runs_by_raw.get(wnum)
+    if lr_candidates and date_only:
+        best_t4: tuple[int, int, int, int, int] | None = None
+        rec_splits = set((rec.get("splits") or {}).keys())
+        for lr in lr_candidates:
+            lr_date = str(lr.get("date") or "")[:10]
+            lr_diff = _min_day_diff(date_only, {lr_date} if lr_date else set())
+            if lr_diff is not None and lr_diff <= 1:
+                date_bonus = 2 if lr_diff == 0 else 1
+                time_bonus = _score_log_run_time_proximity(
+                    int(rec.get("date_ms") or 0),
+                    float(rec.get("duration_sec") or 0.0),
+                    lr,
+                )
+                lr_splits = set((lr.get("splits") or {}).keys())
+                split_overlap = len(rec_splits & lr_splits)
+                score = (4, date_bonus, time_bonus, split_overlap, hc_exact)
+                if best_t4 is None or score > best_t4:
+                    best_t4 = score
+        if best_t4 is not None:
+            return best_t4
 
     # Tier 3: Joined/entered world in logs or hermes within +-1 day
     joined_dates: dict[int, set[str]] = evidence["joined_dates"]
@@ -334,15 +377,25 @@ def rebuild_category_runs(
     valid_split_keys = set(stage_order[1:])
     first_split_key = stage_order[1]
     # 0. Sync live saves first so save_runs evidence is fresh for ownership arbitration
-    save_runs, max_save_w = sync_category_saves(conn, category)
+    save_runs, _max_raw_save_w = sync_category_saves(conn, category)
     atum_attempts = read_atum_attempts(category)
 
     peer_categories = list(all_categories) if all_categories else [category]
     if all(c.id != cat_id for c in peer_categories):
         peer_categories.append(category)
 
+    normalizers_by_cat = {
+        c.id: build_world_normalizer(
+            conn,
+            c,
+            live_atum_attempts=atum_attempts if c.id == cat_id else None,
+        )
+        for c in peer_categories
+    }
+    target_normalizer = normalizers_by_cat[cat_id]
     evidence_by_cat = {
-        c.id: _load_category_world_evidence(conn, c.id) for c in peer_categories
+        c.id: _load_category_world_evidence(conn, c.id, normalizers_by_cat[c.id])
+        for c in peer_categories
     }
     target_evidence = evidence_by_cat[cat_id]
     max_log_wid = int(target_evidence["max_wid"])
@@ -363,7 +416,7 @@ def rebuild_category_runs(
     for r in g_rows:
         if int(r["size"]) < min_size:
             continue
-        wnum = int(r["world_num"])
+        raw_w = int(r["world_num"])
         date_only = str(r["date_only"] or "")
         splits = json.loads(str(r["splits_json"]))
         date_ms = int(r["date_ms"] or 0)
@@ -376,7 +429,7 @@ def rebuild_category_runs(
             "size": int(r["size"]),
             "world_name": str(r["world_name"]),
             "world_prefix": str(r["world_prefix"]),
-            "world_num": wnum,
+            "world_num": raw_w,
             "mc_version": str(r["mc_version"] or ""),
             "is_hardcore": int(r["is_hardcore"] or 0),
             "run_type": str(r["run_type"] or ""),
@@ -397,8 +450,15 @@ def rebuild_category_runs(
         ):
             continue
 
+        norm_w = target_normalizer.map_dated_world(
+            date_only or None, raw_w, date_ms=date_ms or None
+        )
         candidate = _record_row_to_run(rec, "record_json", stage_order)
-        existing = runs_by_w.get(wnum)
+        candidate["world_num"] = norm_w
+        candidate["world_name"] = format_normalized_world_name(
+            category.world_prefix, raw_w, norm_w
+        )
+        existing = runs_by_w.get(norm_w)
         if (
             existing is None
             or (candidate["status"] == "clear" and existing["status"] != "clear")
@@ -407,18 +467,30 @@ def rebuild_category_runs(
                 and existing["status"] != "clear"
             )
         ):
-            runs_by_w[wnum] = candidate
+            runs_by_w[norm_w] = candidate
 
     # 2. Overlay live + archived saves/<world_prefix> #N/ (persisted in save_runs)
-    for wnum, srec in save_runs.items():
+    max_norm_save_w = 0
+    for raw_w, srec in save_runs.items():
+        norm_w = target_normalizer.map_dated_world(
+            str(srec.get("date_only") or "") or None,
+            raw_w,
+            date_ms=int(srec.get("date_ms") or 0) or None,
+        )
+        max_norm_save_w = max(max_norm_save_w, norm_w)
         candidate = _record_row_to_run(srec, "save", stage_order)
-        existing = runs_by_w.get(wnum)
+        candidate["world_num"] = norm_w
+        candidate["world_name"] = format_normalized_world_name(
+            category.world_prefix, raw_w, norm_w
+        )
+        existing = runs_by_w.get(norm_w)
         if existing is None or existing["status"] != "clear" or candidate["status"] == "clear":
-            runs_by_w[wnum] = candidate
+            runs_by_w[norm_w] = candidate
 
     # 3. Merge log_runs (death causes, missing splits, and log-only fallback runs)
     max_fallback_dur = 3600.0 if category.keep_overworld_runs else 5400.0
     for wnum, lr in log_runs.items():
+        raw_w = int(lr.get("raw_world_num", wnum))
         lr_splits = _normalize_splits_for_stages(lr["splits"], stage_order)
         if wnum in runs_by_w:
             run = runs_by_w[wnum]
@@ -466,7 +538,9 @@ def rebuild_category_runs(
             )
             runs_by_w[wnum] = {
                 "world_num": wnum,
-                "world_name": f"{category.world_prefix} #{wnum}",
+                "world_name": format_normalized_world_name(
+                    category.world_prefix, raw_w, wnum
+                ),
                 "date": lr["date"],
                 "date_only": lr["date"][:10],
                 "epoch_ms": 0,
@@ -494,21 +568,12 @@ def rebuild_category_runs(
             r["is_pb"] = True
             pb_count += 1
 
-    prev_state = conn.execute(
-        "SELECT total_worlds, max_log_wid, atum_attempts "
-        "FROM category_sync_state WHERE category_id = ?",
-        (cat_id,),
-    ).fetchone()
-    prev_total_worlds = int(prev_state["total_worlds"]) if prev_state else 0
-    prev_max_log_wid = int(prev_state["max_log_wid"]) if prev_state else 0
-    prev_atum_attempts = int(prev_state["atum_attempts"]) if prev_state else 0
-
-    eff_max_log_wid = max(max_log_wid, prev_max_log_wid)
-    eff_atum_attempts = max(atum_attempts, prev_atum_attempts)
+    eff_atum_attempts = resolve_effective_atum_attempts(
+        conn, category, live_atum_attempts=atum_attempts
+    )
     total_worlds = max(
-        prev_total_worlds,
-        eff_max_log_wid,
-        max_save_w,
+        max_log_wid,
+        max_norm_save_w,
         eff_atum_attempts,
         runs_sorted[-1]["world_num"] if runs_sorted else 0,
     )
@@ -552,7 +617,7 @@ def rebuild_category_runs(
 
     return {
         "total_worlds": total_worlds,
-        "max_log_wid": eff_max_log_wid,
+        "max_log_wid": max_log_wid,
         "atum_attempts": eff_atum_attempts,
         "runs_count": len(runs_sorted),
         "pb_count": pb_count,
