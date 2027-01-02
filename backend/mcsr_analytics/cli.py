@@ -149,10 +149,15 @@ def cmd_sync(
             f"cached={lg['skipped_files']}{lg_err}), hermes={hm['total_files']} "
             f"(parsed={hm['parsed_files']}, cached={hm['skipped_files']}{hm_err})"
         )
+        est_part = (
+            f", legacy_est={act['legacy_estimated']:,}"
+            if act.get("legacy_estimated")
+            else ""
+        )
         print(
             f"  Activity : resets={act['total_resets']:,}, played={act['total_played']:,}, "
-            f"active_days={act['active_days']}, hermes_comp={act['hermes_complemented']:,}, "
-            f"archive_pbs={act['pb_count']}"
+            f"active_days={act['active_days']}, hermes_comp={act['hermes_complemented']:,}"
+            f"{est_part}, archive_pbs={act['pb_count']}"
         )
         print(
             f"  Reach    : worlds={rr['total_worlds']:,}, tracked_runs={rr['runs_count']:,}, "

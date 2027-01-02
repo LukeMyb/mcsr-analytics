@@ -105,6 +105,10 @@ export function ActivityView({
 
   const records = useMemo(() => report?.records ?? [], [report]);
   const summary = report?.summary;
+  const hasEstimated = useMemo(
+    () => records.some((r) => (r.estimated ?? 0) > 0),
+    [records]
+  );
 
   const chokeInRangeCounts = useMemo(() => {
     let endCount = 0;
@@ -126,15 +130,36 @@ export function ActivityView({
     const baseColor = "#38bdf8";
 
     const barData = records.map((r) => {
+      const est = r.estimated ?? 0;
+      const meas = Math.max(0, r.resets - est);
       const isPeak = r.resets > 0 && r.resets === maxVal;
       return {
-        value: r.resets,
+        value: hasEstimated ? meas : r.resets,
         itemStyle: {
           color: isPeak ? "#f43f5e" : baseColor,
-          borderRadius: [3, 3, 0, 0],
+          borderRadius: hasEstimated && est > 0 ? [0, 0, 0, 0] : [3, 3, 0, 0],
         },
       };
     });
+
+    const estimatedBarData = hasEstimated
+      ? records.map((r) => {
+          const est = r.estimated ?? 0;
+          const isPeak = r.resets > 0 && r.resets === maxVal;
+          return {
+            value: est,
+            itemStyle: {
+              color: isPeak
+                ? "rgba(244, 63, 94, 0.72)"
+                : "rgba(245, 158, 11, 0.68)",
+              borderColor: isPeak ? "#f43f5e" : "#fbbf24",
+              borderWidth: est > 0 ? 1 : 0,
+              borderType: "dashed" as const,
+              borderRadius: [3, 3, 0, 0],
+            },
+          };
+        })
+      : [];
 
     const pbMarkPoints: Record<string, unknown>[] = [];
     const pbMarkLines: Record<string, unknown>[] = [];
@@ -239,8 +264,9 @@ export function ActivityView({
 
     const series: Record<string, unknown>[] = [
       {
-        name: "リセット数",
+        name: hasEstimated ? "実測リセット" : "リセット数",
         type: "bar",
+        stack: hasEstimated ? "resets" : undefined,
         barMaxWidth: 32,
         data: barData,
         markPoint: pbMarkPoints.length > 0 ? { data: pbMarkPoints } : undefined,
@@ -249,6 +275,17 @@ export function ActivityView({
             ? { silent: true, symbol: ["none", "none"], data: pbMarkLines }
             : undefined,
       },
+      ...(hasEstimated
+        ? [
+            {
+              name: "推定リセット",
+              type: "bar",
+              stack: "resets",
+              barMaxWidth: 32,
+              data: estimatedBarData,
+            },
+          ]
+        : []),
     ];
 
     return {
@@ -281,18 +318,36 @@ export function ActivityView({
           const rec: ActivityRecord | undefined = records[idx];
           if (!rec) return "";
 
+          const est = rec.estimated ?? 0;
+          const meas = Math.max(0, rec.resets - est);
+          const isEstOnly = est > 0 && meas === 0;
+          const isMixed = est > 0 && meas > 0;
+          const playDenom = isMixed ? meas : rec.resets;
           const playPct =
-            rec.resets > 0 ? ((rec.played / rec.resets) * 100).toFixed(1) : "0.0";
+            playDenom > 0 ? ((rec.played / playDenom) * 100).toFixed(1) : "0.0";
           const titleRange =
             rec.start_date && rec.end_date && rec.start_date !== rec.end_date
               ? ` <span style="color:#94a3b8;font-weight:400">(${rec.start_date} 〜 ${rec.end_date})</span>`
               : "";
 
+          const resetLabel = isEstOnly ? "リセット数 (推定)" : "リセット数";
+          const resetValHtml = isMixed
+            ? `${fmtInt(rec.resets)} <span style="color:#94a3b8;font-weight:400">(実測 ${fmtInt(meas)} + 推定 ${fmtInt(est)})</span>`
+            : fmtInt(rec.resets);
+          const playedValHtml = isEstOnly
+            ? `<span style="color:#64748b">— (ログなし)</span>`
+            : isMixed
+              ? `${fmtInt(rec.played)} (${playPct}% ※実測比)`
+              : `${fmtInt(rec.played)} (${playPct}%)`;
+          const sessionsValHtml = isEstOnly
+            ? `<span style="color:#64748b">—</span>`
+            : String(rec.sessions);
+
           const rows = [
             `<div style="font-weight:700;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid #334155">${escapeHtml(rec.label)}${titleRange}</div>`,
-            `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#94a3b8">リセット数</span><b>${fmtInt(rec.resets)}</b></div>`,
-            `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#94a3b8">実プレイ</span><b>${fmtInt(rec.played)} (${playPct}%)</b></div>`,
-            `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#94a3b8">セッション</span><b>${rec.sessions}</b></div>`,
+            `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#94a3b8">${resetLabel}</span><b>${resetValHtml}</b></div>`,
+            `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#94a3b8">実プレイ</span><b>${playedValHtml}</b></div>`,
+            `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#94a3b8">セッション</span><b>${sessionsValHtml}</b></div>`,
             `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:#94a3b8">累計リセット</span><b>${fmtInt(rec.cumulative)}</b></div>`,
           ];
 
@@ -305,6 +360,16 @@ export function ActivityView({
           if (rec.complemented > 0) {
             rows.push(
               `<div style="margin-top:4px;font-size:11px;color:#fbbf24">※ Hermes補完: +${fmtInt(rec.complemented)}</div>`
+            );
+          }
+
+          if (isEstOnly) {
+            rows.push(
+              `<div style="margin-top:4px;font-size:11px;color:#f59e0b">※ レコードのワールド番号差分から推定（ログ欠損期間）</div>`
+            );
+          } else if (isMixed) {
+            rows.push(
+              `<div style="margin-top:4px;font-size:11px;color:#f59e0b">※ レコード差分推定を含む: +${fmtInt(est)}</div>`
             );
           }
 
@@ -377,6 +442,7 @@ export function ActivityView({
     };
   }, [
     records,
+    hasEstimated,
     granularity,
     showPbMarkers,
     showPbChokeMarkers,
@@ -418,6 +484,13 @@ export function ActivityView({
       ? `${summary.start_date} 〜 ${summary.end_date}`
       : null;
 
+  const legacyEstimated = summary?.legacy_estimated ?? 0;
+  const measuredResets =
+    summary?.measured_resets ??
+    Math.max(0, (summary?.total_resets ?? 0) - legacyEstimated);
+  const hasLegacyEst = legacyEstimated > 0;
+  const isLegacyOnlyRange = hasLegacyEst && measuredResets === 0;
+
   return (
     <div className="space-y-4">
       {/* 1. サマリーカードセクション */}
@@ -445,18 +518,40 @@ export function ActivityView({
             <div className="mt-1 whitespace-nowrap text-lg font-bold tabular-nums text-slate-100 sm:text-xl">
               {fmtInt(summary?.total_resets)}
             </div>
-            <div className="mt-0.5 whitespace-nowrap text-[10px] text-slate-500 tabular-nums">
-              プレイ率 {fmtDec(summary?.play_rate_pct, 1)}%
+            <div
+              className="mt-0.5 truncate text-[10px] text-slate-500 tabular-nums"
+              title={
+                hasLegacyEst && !isLegacyOnlyRange
+                  ? `ログ実測 ${fmtInt(measuredResets)} + レコード差分推定 ${fmtInt(legacyEstimated)}（プレイ率はログ実測期間のみを対象に算出）`
+                  : undefined
+              }
+            >
+              {isLegacyOnlyRange ? (
+                <span className="text-amber-400/90">レコード差分推定</span>
+              ) : hasLegacyEst ? (
+                <>
+                  <span className="text-amber-400/90">
+                    推定 +{fmtInt(legacyEstimated)}
+                  </span>{" "}
+                  / プレイ率 {fmtDec(summary?.play_rate_pct, 1)}%
+                </>
+              ) : (
+                <>プレイ率 {fmtDec(summary?.play_rate_pct, 1)}%</>
+              )}
             </div>
           </div>
 
           <div className="rounded-lg border border-slate-800/80 bg-[#0d1117] p-2.5 sm:p-3">
             <div className="whitespace-nowrap text-[11px] text-slate-400">実プレイ数</div>
             <div className="mt-1 whitespace-nowrap text-lg font-bold tabular-nums text-sky-400 sm:text-xl">
-              {fmtInt(summary?.total_played)}
+              {isLegacyOnlyRange ? "—" : fmtInt(summary?.total_played)}
             </div>
-            <div className="mt-0.5 whitespace-nowrap text-[10px] text-slate-500 tabular-nums">
-              Hermes補完 +{fmtInt(summary?.hermes_complemented)}
+            <div className="mt-0.5 truncate text-[10px] text-slate-500 tabular-nums">
+              {isLegacyOnlyRange
+                ? "ログ欠損期間のため集計不可"
+                : hasLegacyEst
+                  ? `ログ期間のみ / Hermes +${fmtInt(summary?.hermes_complemented)}`
+                  : `Hermes補完 +${fmtInt(summary?.hermes_complemented)}`}
             </div>
           </div>
 
@@ -543,8 +638,17 @@ export function ActivityView({
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-xs bg-sky-400" />
-              リセット数
+              {hasEstimated ? "実測リセット" : "リセット数"}
             </span>
+            {hasEstimated && (
+              <span
+                className="inline-flex items-center gap-1.5 text-amber-300/90"
+                title="ログ欠損期間（legacy_before_date以前）をSpeedRunIGTレコードのワールド番号差分から推定"
+              >
+                <span className="h-2.5 w-2.5 rounded-xs border border-dashed border-amber-400 bg-amber-500/65" />
+                推定 (レコード差分)
+              </span>
+            )}
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-xs bg-rose-500" />
               ピーク
@@ -664,10 +768,16 @@ export function ActivityView({
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 tabular-nums">
                   {monthlyRecords.map((m) => {
+                    const est = m.estimated ?? 0;
+                    const meas = Math.max(0, m.resets - est);
+                    const isEstOnly = est > 0 && meas === 0;
+                    const isMixed = est > 0 && meas > 0;
                     const pct = Math.max(
                       3,
                       Math.round((m.resets / maxMonthlyResets) * 100)
                     );
+                    const measSharePct =
+                      m.resets > 0 ? Math.round((meas / m.resets) * 100) : 0;
                     const endChokes = (m.chokes ?? []).filter(
                       (c) => c.stage === "end_in"
                     ).length;
@@ -677,23 +787,72 @@ export function ActivityView({
                     return (
                       <tr key={m.date} className="hover:bg-slate-800/40">
                         <td className="whitespace-nowrap py-2 pr-2 font-medium text-slate-200">
-                          {m.date}
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{m.date}</span>
+                            {isEstOnly && (
+                              <span
+                                className="rounded bg-amber-500/15 px-1 py-0.25 text-[9.5px] font-medium text-amber-300 ring-1 ring-amber-500/35"
+                                title="ログ欠損期間のためSpeedRunIGTレコードのワールド番号差分から推定"
+                              >
+                                推定
+                              </span>
+                            )}
+                            {isMixed && (
+                              <span
+                                className="rounded bg-amber-500/10 px-1 py-0.25 text-[9.5px] font-medium text-amber-300/85 ring-1 ring-amber-500/25"
+                                title={`実測 ${fmtInt(meas)} + レコード差分推定 ${fmtInt(est)}`}
+                              >
+                                一部推定
+                              </span>
+                            )}
+                          </span>
                         </td>
                         <td className="whitespace-nowrap px-2 py-2">
                           <div className="flex items-center gap-2">
-                            <div className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-slate-800 sm:block">
-                              <div
-                                className="h-full rounded-full bg-sky-400"
-                                style={{ width: `${pct}%` }}
-                              />
+                            <div className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-slate-800 sm:flex">
+                              {isEstOnly ? (
+                                <div
+                                  className="h-full rounded-full bg-amber-400/80"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              ) : isMixed ? (
+                                <div
+                                  className="flex h-full overflow-hidden rounded-full"
+                                  style={{ width: `${pct}%` }}
+                                >
+                                  <div
+                                    className="h-full bg-sky-400"
+                                    style={{ width: `${measSharePct}%` }}
+                                  />
+                                  <div
+                                    className="h-full bg-amber-400/80"
+                                    style={{ width: `${100 - measSharePct}%` }}
+                                  />
+                                </div>
+                              ) : (
+                                <div
+                                  className="h-full rounded-full bg-sky-400"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              )}
                             </div>
-                            <span className="font-semibold text-slate-200">
+                            <span
+                              className={`font-semibold ${
+                                isEstOnly ? "text-amber-200" : "text-slate-200"
+                              }`}
+                            >
                               {fmtInt(m.resets)}
                             </span>
                           </div>
                         </td>
                         <td className="whitespace-nowrap px-2 py-2 text-right text-slate-300">
-                          {fmtInt(m.played)}
+                          {isEstOnly ? (
+                            <span className="text-slate-600" title="ログ欠損期間のため集計不可">
+                              —
+                            </span>
+                          ) : (
+                            fmtInt(m.played)
+                          )}
                         </td>
                         <td className="whitespace-nowrap px-2 py-2 text-right text-slate-400">
                           {m.active_days ?? "—"}日

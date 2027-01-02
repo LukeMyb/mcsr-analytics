@@ -122,6 +122,7 @@ export interface ActivityRecord {
   active_days?: number;
   resets: number;
   complemented: number;
+  estimated?: number;
   played: number;
   sessions: number;
   min_num: number | null;
@@ -133,6 +134,8 @@ export interface ActivityRecord {
 
 export interface ActivitySummary {
   total_resets: number;
+  measured_resets?: number;
+  legacy_estimated?: number;
   total_played: number;
   play_rate_pct: number;
   active_days: number;

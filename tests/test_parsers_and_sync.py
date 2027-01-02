@@ -197,3 +197,121 @@ def test_sync_incremental_activity_and_reach(tmp_path: Path) -> None:
     for c in s2["categories"]:
         assert c["logs"]["parsed_files"] == 0
         assert c["hermes"]["parsed_files"] == 0
+
+
+def test_legacy_record_activity_estimation_and_mixed_month(tmp_path: Path) -> None:
+    rsg_inst = tmp_path / "instances" / "rsg" / ".minecraft"
+    records_dir = tmp_path / "records"
+    pb_dir = tmp_path / "archives" / "rsg"
+
+    (rsg_inst / "logs").mkdir(parents=True)
+    records_dir.mkdir(parents=True)
+    (pb_dir / "20m00s_2026-06-30").mkdir(parents=True)
+    (pb_dir / "20m00s_2026-06-30" / "Random Speedrun #25.zip").write_bytes(b"zip")
+
+    # Logs begin on 2026-07-03 at world #61
+    rsg_log = (
+        '[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #61"\n'
+        "[10:00:05] [Server thread #61/INFO]: TestPlayer joined the game\n"
+        '[10:01:00] [Render thread/INFO]: Creating "Random Speedrun #62"\n'
+    )
+    with gzip.open(rsg_inst / "logs" / "2026-07-03-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(rsg_log)
+
+    # Pre-log records on 2026-06-30 (#10, #25) and 2026-07-02 (#40, #50, plus stray #5)
+    # Plus hardcore #99 (excluded) and post-cutoff #61 (measured by log, not estimated)
+    record_specs = [
+        ("r_10.json", "Random Speedrun #10", "2026-06-30", False),
+        ("r_25.json", "Random Speedrun #25", "2026-06-30", False),
+        ("r_40.json", "Random Speedrun #40", "2026-07-02", False),
+        ("r_50.json", "Random Speedrun #50", "2026-07-02", False),
+        ("r_stray.json", "Random Speedrun #5", "2026-07-02", False),
+        ("r_hc.json", "Random Speedrun #99", "2026-07-01", True),
+        ("r_61.json", "Random Speedrun #61", "2026-07-03", False),
+    ]
+    for fname, wname, d_iso, is_hc in record_specs:
+        (records_dir / fname).write_text(
+            _make_record_json(
+                world_name=wname,
+                date_iso=d_iso,
+                is_hardcore=is_hc,
+                is_completed=False,
+                final_igt_ms=120_000,
+            ),
+            encoding="utf-8",
+        )
+
+    db_path = tmp_path / "data" / "cache.db"
+    cfg = McsrConfig(
+        app=AppSettings(
+            player_name="TestPlayer",
+            global_records_dir=str(records_dir),
+            db_path=str(db_path),
+        ),
+        categories=[
+            CategoryConfig(
+                id="rsg",
+                label="RSG",
+                instance_dir=str(rsg_inst),
+                pb_archive_dir=str(pb_dir),
+                world_prefix="Random Speedrun",
+                uses_seedqueue=True,
+                hardcore_filter="exclude",
+                records_filter_mode="log_matched_with_legacy",
+                legacy_before_date="2026-07-03",
+            ),
+        ],
+    )
+
+    sync_res = sync_categories(cfg)
+    act_stats = sync_res["categories"][0]["activity"]
+    assert act_stats["total_resets"] == 62
+    assert act_stats["legacy_estimated"] == 60
+    assert act_stats["total_played"] == 1
+    assert act_stats["active_days"] == 3
+
+    with get_connection(db_path) as conn:
+        daily = get_activity_report(conn, cfg.categories[0], granularity="daily")
+        s = daily["summary"]
+        assert s["start_date"] == "2026-06-30"
+        assert s["end_date"] == "2026-07-03"
+        assert s["total_resets"] == 62
+        assert s["measured_resets"] == 2
+        assert s["legacy_estimated"] == 60
+        assert s["total_played"] == 1
+        # Play rate is computed only over measured resets (1 / 2 = 50.0%)
+        assert s["play_rate_pct"] == 50.0
+        assert s["pb_in_range_count"] == 1
+        assert daily["pbs"][0]["in_log_range"] is True
+
+        by_date = {r["date"]: r for r in daily["records"]}
+        assert by_date["2026-06-30"]["resets"] == 25
+        assert by_date["2026-06-30"]["estimated"] == 25
+        assert by_date["2026-06-30"]["min_num"] == 1
+        assert by_date["2026-06-30"]["max_num"] == 25
+        assert by_date["2026-06-30"]["cumulative"] == 25
+        assert len(by_date["2026-06-30"]["pbs"]) == 1
+
+        assert by_date["2026-07-01"]["resets"] == 0
+        assert by_date["2026-07-01"]["estimated"] == 0
+
+        # 2026-07-02 gets (50 - 25) + 10 tail worlds (#51..#60) = 35
+        assert by_date["2026-07-02"]["resets"] == 35
+        assert by_date["2026-07-02"]["estimated"] == 35
+        assert by_date["2026-07-02"]["min_num"] == 26
+        assert by_date["2026-07-02"]["max_num"] == 60
+        assert by_date["2026-07-02"]["cumulative"] == 60
+
+        assert by_date["2026-07-03"]["resets"] == 2
+        assert by_date["2026-07-03"]["estimated"] == 0
+        assert by_date["2026-07-03"]["played"] == 1
+        assert by_date["2026-07-03"]["cumulative"] == 62
+
+        # Monthly aggregation preserves mixed estimated + measured breakdown
+        monthly = get_activity_report(conn, cfg.categories[0], granularity="monthly")
+        m_map = {r["date"]: r for r in monthly["records"]}
+        assert m_map["2026-06"]["resets"] == 25
+        assert m_map["2026-06"]["estimated"] == 25
+        assert m_map["2026-07"]["resets"] == 37
+        assert m_map["2026-07"]["estimated"] == 35
+        assert m_map["2026-07"]["played"] == 1

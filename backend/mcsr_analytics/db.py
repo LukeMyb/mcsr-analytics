@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS category_daily_activity (
     weekday      INTEGER NOT NULL,
     resets       INTEGER NOT NULL,
     complemented INTEGER NOT NULL,
+    estimated    INTEGER NOT NULL DEFAULT 0,
     played       INTEGER NOT NULL,
     sessions     INTEGER NOT NULL,
     min_num      INTEGER,
@@ -202,7 +203,7 @@ def connect_db(db_path: Path | str) -> sqlite3.Connection:
 
 
 def init_db(db_path: Path | str) -> Path:
-    """Create database file and schema idempotently (with v1 -> v2 migration)."""
+    """Create database file and schema idempotently (with v1 -> v3 migrations)."""
     path = Path(db_path)
     with get_connection(path) as conn:
         conn.executescript(SCHEMA_SQL)
@@ -215,6 +216,17 @@ def init_db(db_path: Path | str) -> Path:
         if "active_sec" not in cols:
             conn.execute(
                 "ALTER TABLE log_files ADD COLUMN active_sec INTEGER NOT NULL DEFAULT 0"
+            )
+        act_cols = {
+            str(r["name"])
+            for r in conn.execute(
+                "PRAGMA table_info(category_daily_activity)"
+            ).fetchall()
+        }
+        if "estimated" not in act_cols:
+            conn.execute(
+                "ALTER TABLE category_daily_activity "
+                "ADD COLUMN estimated INTEGER NOT NULL DEFAULT 0"
             )
         conn.execute(
             "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?) "

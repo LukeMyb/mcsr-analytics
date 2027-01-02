@@ -13,10 +13,84 @@ from mcsr_analytics.parsers.pb_archives import scan_pb_archives
 from mcsr_analytics.services.pb_choke import detect_pb_chokes
 
 
+def _estimate_legacy_daily_resets(
+    conn: sqlite3.Connection,
+    category: CategoryConfig,
+    first_log_date: date | None,
+    first_log_min_w: int | None,
+) -> dict[date, tuple[int, int, int]]:
+    """Estimate pre-log daily resets from global_records world_num deltas.
+
+    Only active when ``records_filter_mode == 'log_matched_with_legacy'`` and
+    ``legacy_before_date`` is configured. Returns ``{date: (resets, min_w, max_w)}``.
+    """
+    if (
+        category.records_filter_mode != "log_matched_with_legacy"
+        or not category.legacy_before_date
+    ):
+        return {}
+
+    cutoff_iso = category.legacy_before_date
+    if first_log_date is not None:
+        cutoff_iso = min(cutoff_iso, first_log_date.isoformat())
+
+    rows = conn.execute(
+        "SELECT world_num, date_only, mc_version, is_hardcore, run_type "
+        "FROM global_records "
+        "WHERE valid = 1 AND world_prefix = ? AND date_only != '' AND date_only < ?",
+        (category.world_prefix, cutoff_iso),
+    ).fetchall()
+
+    by_date: dict[date, list[int]] = defaultdict(list)
+    for r in rows:
+        wnum = int(r["world_num"] or 0)
+        if wnum <= 0:
+            continue
+        if first_log_min_w is not None and wnum >= first_log_min_w:
+            continue
+        if category.mc_version and str(r["mc_version"] or "") != category.mc_version:
+            continue
+        is_hc = bool(r["is_hardcore"])
+        if category.hardcore_filter == "exclude" and is_hc:
+            continue
+        if category.hardcore_filter == "only" and not is_hc:
+            continue
+        rt = str(r["run_type"] or "")
+        if category.run_type != "any" and rt and rt != category.run_type:
+            continue
+        try:
+            d = date.fromisoformat(str(r["date_only"]))
+        except ValueError:
+            continue
+        by_date[d].append(wnum)
+
+    if not by_date:
+        return {}
+
+    legacy_daily: dict[date, tuple[int, int, int]] = {}
+    prev_max_w = 0
+    for d in sorted(by_date.keys()):
+        day_max = max(by_date[d])
+        if day_max <= prev_max_w:
+            continue
+        est_resets = day_max - prev_max_w
+        legacy_daily[d] = (est_resets, prev_max_w + 1, day_max)
+        prev_max_w = day_max
+
+    # Bridge the remaining pre-log tail (between last legacy record and first log world)
+    if legacy_daily and first_log_min_w is not None and prev_max_w < first_log_min_w - 1:
+        tail = (first_log_min_w - 1) - prev_max_w
+        last_d = max(legacy_daily.keys())
+        r_cnt, r_min, _r_max = legacy_daily[last_d]
+        legacy_daily[last_d] = (r_cnt + tail, r_min, first_log_min_w - 1)
+
+    return legacy_daily
+
+
 def rebuild_category_activity(
     conn: sqlite3.Connection, category: CategoryConfig
 ) -> dict[str, Any]:
-    """Recompute materialized daily activity & PBs from cached log + hermes events."""
+    """Recompute materialized daily activity & PBs from cached log + hermes + legacy records."""
     cat_id = category.id
 
     # 1. Load cached log events in chronological file order
@@ -83,6 +157,13 @@ def rebuild_category_activity(
         for sd in sdates:
             daily_sessions[sd] += 1
 
+    # 2b. Estimate pre-log legacy daily resets from global_records (if enabled)
+    first_log_date = min(daily_resets.keys()) if daily_resets else None
+    first_log_min_w = min(seen_world_nums) if seen_world_nums else None
+    legacy_daily = _estimate_legacy_daily_resets(
+        conn, category, first_log_date, first_log_min_w
+    )
+
     # 3. Scan PB archives and persist into category_pbs
     pbs = scan_pb_archives(category.pb_archive_path)
     conn.execute("DELETE FROM category_pbs WHERE category_id = ?", (cat_id,))
@@ -108,33 +189,59 @@ def rebuild_category_activity(
     # 4. Materialize continuous daily series into category_daily_activity
     conn.execute("DELETE FROM category_daily_activity WHERE category_id = ?", (cat_id,))
 
-    if not daily_resets:
+    all_active_dates = set(daily_resets.keys()) | set(legacy_daily.keys())
+    if not all_active_dates:
         return {
             "total_resets": 0,
             "total_played": 0,
             "active_days": 0,
             "hermes_complemented": hermes_comp_total,
+            "legacy_estimated": 0,
             "pb_count": len(pbs),
         }
 
-    start_date = min(daily_resets.keys())
-    end_date = max(daily_resets.keys())
+    start_date = min(all_active_dates)
+    end_date = max(all_active_dates)
     total_days = (end_date - start_date).days + 1
 
     rows_to_insert: list[tuple[Any, ...]] = []
     cumulative = 0
     active_days = 0
     total_played = 0
+    legacy_est_total = 0
 
     for offset in range(total_days):
         d = start_date + timedelta(days=offset)
-        r_set = daily_resets.get(d, set())
-        c_set = daily_complemented.get(d, set())
-        p_set = daily_played.get(d, set())
-        resets = len(r_set)
-        complemented = len(c_set)
-        played = len(p_set)
-        sessions = daily_sessions.get(d, 0)
+        r_set = daily_resets.get(d)
+        if r_set:
+            c_set = daily_complemented.get(d, set())
+            p_set = daily_played.get(d, set())
+            resets = len(r_set)
+            complemented = len(c_set)
+            estimated = 0
+            played = len(p_set)
+            sessions = daily_sessions.get(d, 0)
+            min_num: int | None = min(r_set)
+            max_num: int | None = max(r_set)
+        elif d in legacy_daily:
+            est_resets, est_min, est_max = legacy_daily[d]
+            resets = est_resets
+            complemented = 0
+            estimated = est_resets
+            played = 0
+            sessions = 0
+            min_num = est_min
+            max_num = est_max
+            legacy_est_total += est_resets
+        else:
+            resets = 0
+            complemented = 0
+            estimated = 0
+            played = 0
+            sessions = daily_sessions.get(d, 0)
+            min_num = None
+            max_num = None
+
         cumulative += resets
         if resets > 0:
             active_days += 1
@@ -146,19 +253,20 @@ def rebuild_category_activity(
                 d.weekday(),
                 resets,
                 complemented,
+                estimated,
                 played,
                 sessions,
-                min(r_set) if r_set else None,
-                max(r_set) if r_set else None,
+                min_num,
+                max_num,
                 cumulative,
             )
         )
 
     conn.executemany(
         "INSERT INTO category_daily_activity "
-        "(category_id, date, weekday, resets, complemented, played, sessions, "
+        "(category_id, date, weekday, resets, complemented, estimated, played, sessions, "
         "min_num, max_num, cumulative) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rows_to_insert,
     )
 
@@ -167,6 +275,7 @@ def rebuild_category_activity(
         "total_played": total_played,
         "active_days": active_days,
         "hermes_complemented": hermes_comp_total,
+        "legacy_estimated": legacy_est_total,
         "pb_count": len(pbs),
     }
 
@@ -197,6 +306,7 @@ def _aggregate_records(
                 "end_date": rec["date"],
                 "resets": 0,
                 "complemented": 0,
+                "estimated": 0,
                 "played": 0,
                 "sessions": 0,
                 "active_days": 0,
@@ -210,6 +320,7 @@ def _aggregate_records(
         b["end_date"] = rec["date"]
         b["resets"] += rec["resets"]
         b["complemented"] += rec["complemented"]
+        b["estimated"] += rec["estimated"]
         b["played"] += rec["played"]
         b["sessions"] += rec["sessions"]
         if rec["resets"] > 0:
@@ -262,7 +373,7 @@ def get_activity_report(
         params.append(end_date)
 
     rows = conn.execute(
-        f"SELECT date, weekday, resets, complemented, played, sessions, "
+        f"SELECT date, weekday, resets, complemented, estimated, played, sessions, "
         f"min_num, max_num, cumulative "
         f"FROM category_daily_activity WHERE {' AND '.join(clauses)} ORDER BY date",
         params,
@@ -327,6 +438,7 @@ def get_activity_report(
                 "weekday": int(r["weekday"]),
                 "resets": int(r["resets"]),
                 "complemented": int(r["complemented"]),
+                "estimated": int(r["estimated"]),
                 "played": int(r["played"]),
                 "sessions": int(r["sessions"]),
                 "min_num": r["min_num"],
@@ -371,6 +483,8 @@ def get_activity_report(
     total_resets = sum(active_counts)
     total_played = sum(r["played"] for r in daily_records)
     hermes_comp = sum(r["complemented"] for r in daily_records)
+    legacy_est = sum(r["estimated"] for r in daily_records)
+    measured_resets = max(0, total_resets - legacy_est)
 
     if active_days:
         mid = active_days // 2
@@ -393,8 +507,10 @@ def get_activity_report(
         "granularity": granularity,
         "summary": {
             "total_resets": total_resets,
+            "measured_resets": measured_resets,
+            "legacy_estimated": legacy_est,
             "total_played": total_played,
-            "play_rate_pct": round((total_played / total_resets * 100.0) if total_resets else 0.0, 2),
+            "play_rate_pct": round((total_played / measured_resets * 100.0) if measured_resets else 0.0, 2),
             "active_days": active_days,
             "calendar_days": calendar_days,
             "start_date": min_d,
