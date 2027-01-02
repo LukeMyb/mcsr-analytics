@@ -1,5 +1,6 @@
 import type {
   ActivityReport,
+  AppConfigResponse,
   Category,
   CategoryInput,
   CategoryPaths,
@@ -40,6 +41,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function fetchHealth(): Promise<HealthResponse> {
   return requestJson<HealthResponse>("/api/health");
+}
+
+export function fetchAppConfig(): Promise<AppConfigResponse> {
+  return requestJson<AppConfigResponse>("/api/config");
 }
 
 export function fetchCategories(): Promise<Category[]> {

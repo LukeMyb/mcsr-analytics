@@ -135,6 +135,7 @@ function InfoTip({ text }: { readonly text: string }) {
 
   return (
     <span
+      data-export-ignore
       className="inline-flex items-center align-middle"
       onMouseEnter={(e) => {
         const rect = e.currentTarget.getBoundingClientRect();
@@ -534,7 +535,10 @@ export function TargetSplitsView({
   return (
     <div className="space-y-4">
       {/* 1. パラメータ設定パネル */}
-      <section className="rounded-xl border border-slate-800 bg-[#161b22] p-3 sm:p-4">
+      <section
+        data-export-section="target-settings"
+        className="rounded-xl border border-slate-800 bg-[#161b22] p-3 sm:p-4"
+      >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-emerald-400" />
@@ -950,7 +954,7 @@ export function TargetSplitsView({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div data-export-ignore className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => void handleCopy()}
@@ -1051,6 +1055,7 @@ export function TargetSplitsView({
                               <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
+                                  data-export-ignore
                                   onClick={() => adjustCustomSplit(sp.key, -10)}
                                   className="rounded border border-slate-700 bg-slate-900 p-0.5 text-slate-300 hover:border-slate-500"
                                   title="-10秒"
@@ -1066,6 +1071,7 @@ export function TargetSplitsView({
                                 </span>
                                 <button
                                   type="button"
+                                  data-export-ignore
                                   onClick={() => adjustCustomSplit(sp.key, 10)}
                                   className="rounded border border-slate-700 bg-slate-900 p-0.5 text-slate-300 hover:border-slate-500"
                                   title="+10秒"
@@ -1083,7 +1089,10 @@ export function TargetSplitsView({
               </div>
 
               {(customDirty || report.custom_metrics) && (
-                <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-slate-800/80 pt-3">
+                <div
+                  data-export-ignore
+                  className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-slate-800/80 pt-3"
+                >
                   <button
                     type="button"
                     onClick={resetCustomToModel}

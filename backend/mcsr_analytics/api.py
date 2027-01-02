@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 import anyio
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -35,6 +35,14 @@ from mcsr_analytics.db import (
 )
 from mcsr_analytics.parsers.common import STAGE_ORDER, fmt_mmss
 from mcsr_analytics.services.activity import get_activity_report
+from mcsr_analytics.services.clipboard import copy_png_to_system_clipboard, is_png_bytes
+from mcsr_analytics.services.export_storage import (
+    ExportFormat,
+    is_valid_date_dir,
+    resolve_downloads_dir,
+    save_export_file,
+    validate_export_filename,
+)
 from mcsr_analytics.services.run_reach import get_runs_report
 from mcsr_analytics.services.sync import sync_categories
 from mcsr_analytics.services.target_splits import (
@@ -121,8 +129,12 @@ def create_app(
     frontend_dist: Path | str | None = None,
     session_tracker: SessionTracker | None = None,
     bg_sync_on_start: bool = False,
+    downloads_dir: Path | str | None = None,
+    copy_image_to_clipboard: Callable[[bytes], None] | None = None,
 ) -> FastAPI:
     cfg_path = resolve_config_path(config_path)
+    workspace_root = cfg_path.resolve().parent
+    clipboard_writer = copy_image_to_clipboard or copy_png_to_system_clipboard
     sync_lock = threading.Lock()
     config_lock = threading.Lock()
     sync_meta: dict[str, Any] = {
@@ -498,6 +510,117 @@ def create_app(
                 nether_cost_override_sec=payload.nether_cost_override_sec,
                 custom_cutoffs=payload.custom_cutoffs,
             )
+
+    # --- clipboard fallback (for non-secure HTTP origins) ---
+
+    max_clipboard_image_bytes = 25 * 1024 * 1024
+
+    @app.post("/api/clipboard/image")
+    async def copy_clipboard_image(request: Request) -> dict[str, bool]:
+        content_type = (request.headers.get("content-type") or "").lower()
+        if "image/png" not in content_type:
+            raise HTTPException(
+                status_code=415,
+                detail="Content-Type は image/png を指定してください",
+            )
+
+        body = await request.body()
+        if len(body) == 0:
+            raise HTTPException(status_code=400, detail="画像データが空です")
+        if len(body) > max_clipboard_image_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="画像サイズが大きすぎます（上限 25MB）",
+            )
+        if not is_png_bytes(body):
+            raise HTTPException(
+                status_code=400,
+                detail="有効な PNG 画像データではありません",
+            )
+
+        try:
+            await anyio.to_thread.run_sync(clipboard_writer, body)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"クリップボードへのコピーに失敗しました: {exc}",
+            ) from exc
+        return {"copied": True}
+
+    # --- export file save (auto-organized under data/downloads/YYYY-MM-DD/) ---
+
+    max_export_file_bytes = 25 * 1024 * 1024
+
+    @app.post("/api/exports", status_code=201)
+    async def save_export(
+        request: Request,
+        filename: str = Query(default=""),
+        date: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        content_type = (request.headers.get("content-type") or "").lower()
+        fmt: ExportFormat
+        if "image/png" in content_type:
+            fmt = "png"
+        elif "text/html" in content_type:
+            fmt = "html"
+        else:
+            raise HTTPException(
+                status_code=415,
+                detail="Content-Type は image/png または text/html を指定してください",
+            )
+
+        safe_filename = validate_export_filename(filename, fmt)
+        if safe_filename is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f'不正なファイル名です: "{filename}" (.{fmt} 形式で指定してください)',
+            )
+
+        date_dir = date.strip() if date and date.strip() else None
+        if date_dir is not None and not is_valid_date_dir(date_dir):
+            raise HTTPException(
+                status_code=400,
+                detail=f'不正な date です: "{date_dir}" (YYYY-MM-DD 形式で指定してください)',
+            )
+
+        body = await request.body()
+        if len(body) == 0:
+            raise HTTPException(status_code=400, detail="ファイルデータが空です")
+        if len(body) > max_export_file_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="ファイルサイズが大きすぎます（上限 25MB）",
+            )
+        if fmt == "png" and not is_png_bytes(body):
+            raise HTTPException(
+                status_code=400,
+                detail="有効な PNG 画像データではありません",
+            )
+
+        cfg = _get_cfg()
+        target_downloads = resolve_downloads_dir(
+            cfg,
+            workspace_root=workspace_root,
+            override_dir=downloads_dir,
+        )
+        try:
+            return await anyio.to_thread.run_sync(
+                lambda: save_export_file(
+                    downloads_dir=target_downloads,
+                    workspace_root=workspace_root,
+                    filename=safe_filename,
+                    fmt=fmt,
+                    data=body,
+                    date_dir=date_dir,
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"エクスポートファイルの保存に失敗しました: {exc}",
+            ) from exc
 
     # Optional static frontend serving when built
     if frontend_dist is not None:

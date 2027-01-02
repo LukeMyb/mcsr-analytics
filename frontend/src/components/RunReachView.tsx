@@ -706,7 +706,7 @@ export function RunReachView({
           <h2 className="text-sm font-semibold text-slate-200">
             到達度サマリー（{category.label}）
           </h2>
-          <span className="text-[11px] text-slate-400">
+          <span data-export-ignore className="text-[11px] text-slate-400">
             各ステージをクリックして絞り込み / キーボード{" "}
             <kbd className="rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-[10px] text-slate-300">
               ←
@@ -830,6 +830,7 @@ export function RunReachView({
             </div>
             <button
               type="button"
+              data-export-ignore
               onClick={() => setOnlyPbChokes((v) => !v)}
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
                 onlyPbChokes
@@ -1032,7 +1033,7 @@ export function RunReachView({
             {/* ページャー */}
             <div className="flex items-center gap-2 text-xs tabular-nums">
               <span className="text-[11px] text-slate-400">{pageData.label}</span>
-              <div className="inline-flex items-center gap-1">
+              <div data-export-ignore className="inline-flex items-center gap-1">
                 <button
                   type="button"
                   disabled={safePage <= 0}
@@ -1093,7 +1094,7 @@ export function RunReachView({
                   </span>
                 )}
               </div>
-              <span>棒にホバーで全スプリット表示</span>
+              <span data-export-ignore>棒にホバーで全スプリット表示</span>
             </div>
 
             {pageData.runs.length === 0 ? (
@@ -1530,7 +1531,7 @@ export function RunReachView({
                   <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">SH</th>
                   <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">End</th>
                   <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">Clear</th>
-                  <th className="whitespace-nowrap px-2 py-2 font-medium">操作</th>
+                  <th data-export-ignore className="whitespace-nowrap px-2 py-2 font-medium">操作</th>
                   <th className="whitespace-nowrap py-2 pl-2 font-medium">備考 / 死因</th>
                 </tr>
               </thead>
@@ -1607,7 +1608,7 @@ export function RunReachView({
                         {r.splits[sk] !== undefined ? fmtMmss(r.splits[sk]) : "—"}
                       </td>
                     ))}
-                    <td className="whitespace-nowrap px-2 py-2">
+                    <td data-export-ignore className="whitespace-nowrap px-2 py-2">
                       <button
                         type="button"
                         onClick={() => jumpToWorld(r.world_num, "detail")}
@@ -1638,6 +1639,7 @@ export function RunReachView({
       {/* Floating Tooltip */}
       {hovered && (
         <div
+          data-export-ignore
           className="pointer-events-none fixed z-50 min-w-[225px] rounded-xl border border-slate-700 bg-[#0d1117]/95 p-3 text-xs text-slate-100 shadow-2xl"
           style={{
             left: Math.min(window.innerWidth - 260, hovered.x + 16),

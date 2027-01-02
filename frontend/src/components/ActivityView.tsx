@@ -684,7 +684,10 @@ export function ActivityView({
       </section>
 
       {/* 3. PB達成履歴 & 月別サマリー */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <section
+        data-export-section="activity-tables"
+        className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+      >
         <div className="rounded-xl border border-slate-800 bg-[#161b22] p-3 sm:p-4">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-200">

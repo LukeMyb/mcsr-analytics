@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import {
+  fetchAppConfig,
   fetchCategories,
   fetchCategoryPbs,
   fetchHealth,
@@ -15,6 +16,7 @@ import type {
 } from "./api/types";
 import { ActivityView } from "./components/ActivityView";
 import { CategoryModal } from "./components/CategoryModal";
+import { ExportModal } from "./components/ExportModal";
 import { GlobalFilters } from "./components/GlobalFilters";
 import { Header, type ActiveTab } from "./components/Header";
 import { RunReachView } from "./components/RunReachView";
@@ -140,11 +142,14 @@ export function App() {
     isAutoRefreshMin
   );
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [playerName, setPlayerName] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [banner, setBanner] = useState<{ msg: string; isError: boolean } | null>(
     null
   );
+  const exportContainerRef = useRef<HTMLDivElement | null>(null);
 
   const notify = useCallback((msg: string, isError = false) => {
     setBanner({ msg, isError });
@@ -179,6 +184,20 @@ export function App() {
   useEffect(() => {
     void loadCategories();
   }, [loadCategories]);
+
+  useEffect(() => {
+    let active = true;
+    fetchAppConfig()
+      .then((cfg) => {
+        if (active) setPlayerName(cfg.player_name ?? "");
+      })
+      .catch(() => {
+        // ignore config fetch errors
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Detect startup background sync (--bg-sync) and refresh views when it finishes
   useEffect(() => {
@@ -366,6 +385,58 @@ export function App() {
   const selectedCategory =
     categories.find((c) => c.id === selectedCategoryId) ?? null;
 
+  const exportMetadataBase = useMemo(() => {
+    let rangeLabel = "全期間";
+    if (rangeMode === "count") {
+      rangeLabel = recentRuns === null ? "全ラン" : `直近${recentRuns}ラン`;
+    } else if (rangeMode === "pb") {
+      const fromPb = pbFromIndex !== null ? categoryPbs[pbFromIndex] : undefined;
+      const toPb = pbToIndex !== null ? categoryPbs[pbToIndex] : undefined;
+      if (fromPb && toPb) {
+        rangeLabel = `PB ${fromPb.time_label} 以降 〜 ${toPb.time_label} まで`;
+      } else if (fromPb) {
+        rangeLabel = `PB ${fromPb.time_label} 以降`;
+      } else if (toPb) {
+        rangeLabel = `PB ${toPb.time_label} まで`;
+      } else {
+        rangeLabel = "全期間";
+      }
+    } else if (fromDate || toDate) {
+      rangeLabel = `${fromDate || "開始"} 〜 ${toDate || "現在"}`;
+    }
+
+    const granularityLabels: Record<Granularity, string> = {
+      daily: "日別",
+      weekly: "週別",
+      monthly: "月別",
+    };
+    const detailLabel =
+      activeTab === "activity" ? `粒度: ${granularityLabels[granularity]}` : "";
+
+    return {
+      tab: activeTab,
+      categoryId: selectedCategory?.id ?? "",
+      categoryLabel: selectedCategory?.label ?? "",
+      playerName,
+      currentPbLabel,
+      rangeLabel,
+      detailLabel,
+    };
+  }, [
+    activeTab,
+    selectedCategory,
+    playerName,
+    currentPbLabel,
+    rangeMode,
+    recentRuns,
+    fromDate,
+    toDate,
+    pbFromIndex,
+    pbToIndex,
+    categoryPbs,
+    granularity,
+  ]);
+
   return (
     <div className="min-h-screen bg-[#0d1117] text-slate-100">
       <Header
@@ -379,6 +450,7 @@ export function App() {
         onSelectTab={setActiveTab}
         onSync={() => void handleSync(false)}
         onOpenCategoryModal={() => setModalOpen(true)}
+        onOpenExport={() => setExportModalOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -473,36 +545,47 @@ export function App() {
               最初のカテゴリを追加
             </button>
           </div>
-        ) : activeTab === "activity" ? (
-          <ActivityView
-            category={selectedCategory}
-            rangeFilter={activeRangeFilter}
-            granularity={granularity}
-            showPbMarkers={showPbMarkers}
-            showPbChokeMarkers={showPbChokeMarkers}
-            showDataZoom={showDataZoom}
-            refreshNonce={refreshNonce}
-            onCurrentPbResolved={setCurrentPbLabel}
-          />
-        ) : activeTab === "run_reach" ? (
-          <RunReachView
-            category={selectedCategory}
-            rangeFilter={activeRangeFilter}
-            showPbChokeMarkers={showPbChokeMarkers}
-            onTogglePbChokeMarkers={() => setShowPbChokeMarkers((v) => !v)}
-            refreshNonce={refreshNonce}
-            onCurrentPbResolved={setCurrentPbLabel}
-          />
         ) : (
-          <TargetSplitsView
-            key={selectedCategory.id}
-            category={selectedCategory}
-            rangeFilter={activeRangeFilter}
-            refreshNonce={refreshNonce}
-            onCurrentPbResolved={setCurrentPbLabel}
-          />
+          <div ref={exportContainerRef} className="space-y-4">
+            {activeTab === "activity" ? (
+              <ActivityView
+                category={selectedCategory}
+                rangeFilter={activeRangeFilter}
+                granularity={granularity}
+                showPbMarkers={showPbMarkers}
+                showPbChokeMarkers={showPbChokeMarkers}
+                showDataZoom={showDataZoom}
+                refreshNonce={refreshNonce}
+                onCurrentPbResolved={setCurrentPbLabel}
+              />
+            ) : activeTab === "run_reach" ? (
+              <RunReachView
+                category={selectedCategory}
+                rangeFilter={activeRangeFilter}
+                showPbChokeMarkers={showPbChokeMarkers}
+                onTogglePbChokeMarkers={() => setShowPbChokeMarkers((v) => !v)}
+                refreshNonce={refreshNonce}
+                onCurrentPbResolved={setCurrentPbLabel}
+              />
+            ) : (
+              <TargetSplitsView
+                key={selectedCategory.id}
+                category={selectedCategory}
+                rangeFilter={activeRangeFilter}
+                refreshNonce={refreshNonce}
+                onCurrentPbResolved={setCurrentPbLabel}
+              />
+            )}
+          </div>
         )}
       </main>
+
+      <ExportModal
+        open={exportModalOpen}
+        onClose={() => setExportModalOpen(false)}
+        getExportTarget={() => exportContainerRef.current}
+        metadataBase={exportMetadataBase}
+      />
 
       <CategoryModal
         open={modalOpen}

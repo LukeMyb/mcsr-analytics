@@ -180,6 +180,24 @@ export interface HealthResponse {
   categories_count: number;
 }
 
+export interface AppConfigResponse {
+  host: string;
+  port: number;
+  player_name: string;
+  global_records_dir: string;
+  global_records_exists: boolean;
+  db_path: string;
+  config_path: string;
+}
+
+export interface ExportSaveResponse {
+  filename: string;
+  date_dir: string;
+  relative_path: string;
+  saved_path: string;
+  size_bytes: number;
+}
+
 export interface SyncCategoryResult {
   category_id: string;
   label: string;

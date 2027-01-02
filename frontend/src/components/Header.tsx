@@ -1,6 +1,7 @@
 import {
   Activity,
   BarChart3,
+  Download,
   Flame,
   FolderCog,
   RefreshCw,
@@ -22,6 +23,7 @@ interface HeaderProps {
   readonly onSelectTab: (tab: ActiveTab) => void;
   readonly onSync: () => void;
   readonly onOpenCategoryModal: () => void;
+  readonly onOpenExport: () => void;
   readonly onOpenSettings: () => void;
 }
 
@@ -41,6 +43,7 @@ export function Header({
   onSelectTab,
   onSync,
   onOpenCategoryModal,
+  onOpenExport,
   onOpenSettings,
 }: HeaderProps) {
   const activeCat = categories.find((c) => c.id === selectedCategoryId) ?? null;
@@ -157,8 +160,20 @@ export function Header({
           </button>
         </nav>
 
-        {/* 右: 最終同期 + 同期ボタン + 設定 */}
+        {/* 右: エクスポート + 最終同期 + 同期ボタン + 設定 */}
         <div className="order-2 ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2 lg:order-4">
+          <button
+            type="button"
+            disabled={!activeCat}
+            onClick={onOpenExport}
+            title="現在のタブの分析結果を PNG / HTML でエクスポート"
+            aria-label="エクスポート"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-sky-200 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            <span className="hidden sm:inline">エクスポート</span>
+          </button>
+
           <div className="hidden text-right text-[11px] leading-tight text-slate-400 xl:block">
             <div className="whitespace-nowrap">
               最終同期{activeCat ? ` (${activeCat.label})` : ""}
