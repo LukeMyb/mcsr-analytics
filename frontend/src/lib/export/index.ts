@@ -1,5 +1,12 @@
 export { EXPORT_TAB_LABELS } from "./types";
-export type { ExportAction, ExportMetadata, ExportOptions, ExportTab } from "./types";
+export type {
+  EmbeddedExportPayload,
+  ExportAction,
+  ExportMetadata,
+  ExportOptions,
+  ExportTab,
+  ExportViewData,
+} from "./types";
 export {
   buildExportFilename,
   formatExportTimestampJst,
@@ -7,7 +14,7 @@ export {
   todayJst,
   toJstDateString,
 } from "./filename";
-export { exportViewAsHtml } from "./exportHtml";
+export { buildEmbeddedExportPayload, exportViewAsHtml } from "./exportHtml";
 export {
   copyViewAsPngToClipboard,
   exportViewAsPng,

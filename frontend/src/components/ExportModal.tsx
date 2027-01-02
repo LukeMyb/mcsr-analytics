@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Check,
   Copy,
+  Database,
   Download,
   EyeOff,
   FileCode2,
@@ -19,12 +20,18 @@ import {
   exportViewAsPng,
   todayJst,
 } from "../lib/export";
-import type { ExportAction, ExportMetadata, ExportOptions } from "../lib/export";
+import type {
+  ExportAction,
+  ExportMetadata,
+  ExportOptions,
+  ExportViewData,
+} from "../lib/export";
 
 interface ExportModalProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly getExportTarget: () => HTMLElement | null;
+  readonly getExportData: () => ExportViewData | null;
   readonly metadataBase: Omit<ExportMetadata, "exportedAt">;
 }
 
@@ -34,6 +41,7 @@ export function ExportModal({
   open,
   onClose,
   getExportTarget,
+  getExportData,
   metadataBase,
 }: ExportModalProps) {
   const [anonymous, setAnonymous] = useStoredState<boolean>(
@@ -49,6 +57,11 @@ export function ExportModal({
   const [includeTargetSettings, setIncludeTargetSettings] = useStoredState<boolean>(
     "mcsr-analytics.export.includeTargetSettings",
     false,
+    isBoolean
+  );
+  const [embedJsonInHtml, setEmbedJsonInHtml] = useStoredState<boolean>(
+    "mcsr-analytics.export.embedJsonInHtml",
+    true,
     isBoolean
   );
   const [busyAction, setBusyAction] = useState<ExportAction | null>(null);
@@ -104,6 +117,7 @@ export function ExportModal({
       anonymous,
       includeActivityTables: isActivity ? includeActivityTables : true,
       includeTargetSettings: isTargetSplits ? includeTargetSettings : true,
+      embedJsonInHtml,
     };
 
     try {
@@ -120,7 +134,7 @@ export function ExportModal({
           message: "PNG 画像をクリップボードにコピーしました。",
         });
       } else {
-        const saved = await exportViewAsHtml(target, metadata, options);
+        const saved = await exportViewAsHtml(target, metadata, options, getExportData());
         setFeedback({
           kind: "success",
           message: `単一 HTML ファイルを保存しました: ${saved.relative_path}`,
@@ -294,6 +308,27 @@ export function ExportModal({
                 />
               </label>
             )}
+
+            <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-900/60 px-3.5 py-2.5 transition hover:border-slate-700">
+              <div className="flex items-start gap-2.5">
+                <Database className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div>
+                  <div className="text-xs font-medium text-slate-100">
+                    HTML に実データ (JSON) を埋め込む
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-400">
+                    集計結果の生データを HTML 内に同梱し、後からダウンロード・コピーできます
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={embedJsonInHtml}
+                disabled={busyAction !== null}
+                onChange={(e) => setEmbedJsonInHtml(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-800 accent-amber-500"
+              />
+            </label>
           </div>
 
           {/* アクションボタン */}
@@ -342,7 +377,9 @@ export function ExportModal({
                 <FileCode2 className="h-4 w-4 text-amber-300" />
               )}
               <span>HTML を保存</span>
-              <span className="text-[10px] font-normal text-amber-200/75">単一ファイル完結</span>
+              <span className="text-[10px] font-normal text-amber-200/75">
+                {embedJsonInHtml ? "単一HTML + JSON" : "単一ファイル完結"}
+              </span>
             </button>
           </div>
 

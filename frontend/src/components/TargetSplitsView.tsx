@@ -29,6 +29,7 @@ import {
   useStoredState,
   writeStoredJson,
 } from "../hooks/useStoredState";
+import type { ExportViewData } from "../lib/export";
 
 const isPolicyMode = (v: unknown): v is PolicyMode =>
   v === "best-real" || v === "sweet-98" || v === "sweet-95" || v === "bellman-opt";
@@ -71,6 +72,7 @@ interface TargetSplitsViewProps {
   readonly rangeFilter: ActiveRangeFilter;
   readonly refreshNonce: number;
   readonly onCurrentPbResolved?: (pbLabel: string | null) => void;
+  readonly onExportDataChange?: (data: ExportViewData | null) => void;
 }
 
 const MODE_OPTIONS: ReadonlyArray<{
@@ -166,6 +168,7 @@ export function TargetSplitsView({
   rangeFilter,
   refreshNonce,
   onCurrentPbResolved,
+  onExportDataChange,
 }: TargetSplitsViewProps) {
   const initialOpts = useMemo(
     () =>
@@ -354,6 +357,19 @@ export function TargetSplitsView({
     zeroCycleOnly,
     refreshNonce,
   ]);
+
+  useEffect(() => {
+    if (!onExportDataChange) return;
+    if (!report) {
+      onExportDataChange(null);
+      return;
+    }
+    onExportDataChange({
+      kind: "target_splits",
+      categoryId: category.id,
+      report,
+    });
+  }, [category.id, report, onExportDataChange]);
 
   const adjustCustomSplit = (key: string, deltaSec: number) => {
     const maxSec = report?.target_sec ?? 3600;

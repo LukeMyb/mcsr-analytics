@@ -21,6 +21,7 @@ import {
   useStoredState,
   writeStoredJson,
 } from "../hooks/useStoredState";
+import type { ExportViewData } from "../lib/export";
 
 interface RunReachViewProps {
   readonly category: Category;
@@ -29,6 +30,7 @@ interface RunReachViewProps {
   readonly onTogglePbChokeMarkers: () => void;
   readonly refreshNonce: number;
   readonly onCurrentPbResolved?: (pbLabel: string | null) => void;
+  readonly onExportDataChange?: (data: ExportViewData | null) => void;
 }
 
 type SubTab = "detail" | "world" | "table";
@@ -187,6 +189,7 @@ export function RunReachView({
   onTogglePbChokeMarkers,
   refreshNonce,
   onCurrentPbResolved,
+  onExportDataChange,
 }: RunReachViewProps) {
   const [report, setReport] = useState<RunsReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -315,6 +318,24 @@ export function RunReachView({
     refreshNonce,
     onCurrentPbResolved,
   ]);
+
+  useEffect(() => {
+    if (!onExportDataChange) return;
+    if (!report) {
+      onExportDataChange(null);
+      return;
+    }
+    onExportDataChange({
+      kind: "run_reach",
+      categoryId: category.id,
+      report,
+      viewState: {
+        subTab,
+        minStage,
+        onlyPbChokes,
+      },
+    });
+  }, [category.id, report, subTab, minStage, onlyPbChokes, onExportDataChange]);
 
   const stageMetaMap = useMemo<Record<string, StageMeta>>(() => {
     const map: Record<string, StageMeta> = {};

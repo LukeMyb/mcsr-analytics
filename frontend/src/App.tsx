@@ -28,6 +28,7 @@ import {
   useStoredState,
   writeStoredJson,
 } from "./hooks/useStoredState";
+import type { ExportViewData } from "./lib/export";
 
 const CAT_STORAGE_KEY = "mcsr-analytics.category";
 const TAB_STORAGE_KEY = "mcsr-analytics.tab";
@@ -150,6 +151,11 @@ export function App() {
     null
   );
   const exportContainerRef = useRef<HTMLDivElement | null>(null);
+  const exportDataRef = useRef<ExportViewData | null>(null);
+
+  const handleExportDataChange = useCallback((data: ExportViewData | null) => {
+    exportDataRef.current = data;
+  }, []);
 
   const notify = useCallback((msg: string, isError = false) => {
     setBanner({ msg, isError });
@@ -264,6 +270,7 @@ export function App() {
     setCurrentPbLabel(null);
     setPbFromIndex(null);
     setPbToIndex(null);
+    exportDataRef.current = null;
   }, [selectedCategoryId]);
 
   // Load PB milestones for active category (powers the PB range mode)
@@ -308,6 +315,7 @@ export function App() {
 
   useEffect(() => {
     localStorage.setItem(TAB_STORAGE_KEY, activeTab);
+    exportDataRef.current = null;
   }, [activeTab]);
 
   const isSyncing = syncing || bgSyncing;
@@ -421,6 +429,7 @@ export function App() {
       currentPbLabel,
       rangeLabel,
       detailLabel,
+      rangeFilter: activeRangeFilter,
     };
   }, [
     activeTab,
@@ -435,6 +444,7 @@ export function App() {
     pbToIndex,
     categoryPbs,
     granularity,
+    activeRangeFilter,
   ]);
 
   return (
@@ -557,6 +567,7 @@ export function App() {
                 showDataZoom={showDataZoom}
                 refreshNonce={refreshNonce}
                 onCurrentPbResolved={setCurrentPbLabel}
+                onExportDataChange={handleExportDataChange}
               />
             ) : activeTab === "run_reach" ? (
               <RunReachView
@@ -566,6 +577,7 @@ export function App() {
                 onTogglePbChokeMarkers={() => setShowPbChokeMarkers((v) => !v)}
                 refreshNonce={refreshNonce}
                 onCurrentPbResolved={setCurrentPbLabel}
+                onExportDataChange={handleExportDataChange}
               />
             ) : (
               <TargetSplitsView
@@ -574,6 +586,7 @@ export function App() {
                 rangeFilter={activeRangeFilter}
                 refreshNonce={refreshNonce}
                 onCurrentPbResolved={setCurrentPbLabel}
+                onExportDataChange={handleExportDataChange}
               />
             )}
           </div>
@@ -584,6 +597,7 @@ export function App() {
         open={exportModalOpen}
         onClose={() => setExportModalOpen(false)}
         getExportTarget={() => exportContainerRef.current}
+        getExportData={() => exportDataRef.current}
         metadataBase={exportMetadataBase}
       />
 

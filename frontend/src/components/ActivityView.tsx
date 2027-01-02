@@ -8,6 +8,7 @@ import type {
   Category,
   Granularity,
 } from "../api/types";
+import type { ExportViewData } from "../lib/export";
 import { EChart } from "./EChart";
 
 interface ActivityViewProps {
@@ -19,6 +20,7 @@ interface ActivityViewProps {
   readonly showDataZoom: boolean;
   readonly refreshNonce: number;
   readonly onCurrentPbResolved?: (pbLabel: string | null) => void;
+  readonly onExportDataChange?: (data: ExportViewData | null) => void;
 }
 
 function fmtInt(n: number | null | undefined): string {
@@ -51,6 +53,7 @@ export function ActivityView({
   showDataZoom,
   refreshNonce,
   onCurrentPbResolved,
+  onExportDataChange,
 }: ActivityViewProps) {
   const [report, setReport] = useState<ActivityReport | null>(null);
   const [monthlyReport, setMonthlyReport] = useState<ActivityReport | null>(null);
@@ -102,6 +105,21 @@ export function ActivityView({
     refreshNonce,
     onCurrentPbResolved,
   ]);
+
+  useEffect(() => {
+    if (!onExportDataChange) return;
+    if (!report) {
+      onExportDataChange(null);
+      return;
+    }
+    onExportDataChange({
+      kind: "activity",
+      categoryId: category.id,
+      granularity,
+      report,
+      monthlyReport,
+    });
+  }, [category.id, granularity, report, monthlyReport, onExportDataChange]);
 
   const records = useMemo(() => report?.records ?? [], [report]);
   const summary = report?.summary;
