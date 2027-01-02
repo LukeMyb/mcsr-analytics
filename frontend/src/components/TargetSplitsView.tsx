@@ -181,6 +181,11 @@ export function TargetSplitsView({
     "best-real",
     isPolicyMode
   );
+  const [autoRecency, setAutoRecency] = useStoredState<boolean>(
+    "mcsr-analytics.targetSplits.autoRecency",
+    true,
+    isBoolean
+  );
   const [targetInput, setTargetInput] = useState(initialOpts.targetInput);
   const [zeroCycleOnly, setZeroCycleOnly] = useState(initialOpts.zeroCycleOnly);
   const [endMaxSecInput, setEndMaxSecInput] = useState(initialOpts.endMaxSecInput);
@@ -219,6 +224,12 @@ export function TargetSplitsView({
     endRateInput,
     netherCostInput,
   ]);
+
+  const effStartDate = autoRecency ? null : (rangeFilter.startDate ?? null);
+  const effEndDate = autoRecency ? null : (rangeFilter.endDate ?? null);
+  const effRecentRuns = autoRecency ? null : (rangeFilter.recentRuns ?? null);
+  const effMinWorldNum = autoRecency ? null : (rangeFilter.minWorldNum ?? null);
+  const effMaxWorldNum = autoRecency ? null : (rangeFilter.maxWorldNum ?? null);
 
   const buildRequestPayload = useCallback(
     (includeCustom: boolean): TargetSplitsRequest | null => {
@@ -265,11 +276,12 @@ export function TargetSplitsView({
 
       return {
         target_sec: targetSec,
-        start_date: rangeFilter.startDate ?? null,
-        end_date: rangeFilter.endDate ?? null,
-        recent_runs: rangeFilter.recentRuns ?? null,
-        min_world_num: rangeFilter.minWorldNum ?? null,
-        max_world_num: rangeFilter.maxWorldNum ?? null,
+        start_date: effStartDate,
+        end_date: effEndDate,
+        recent_runs: effRecentRuns,
+        min_world_num: effMinWorldNum,
+        max_world_num: effMaxWorldNum,
+        auto_recency: autoRecency,
         mode,
         end_clear_rate: endClearRate,
         end_max_sec: endMaxSec,
@@ -283,11 +295,12 @@ export function TargetSplitsView({
       zeroCycleOnly,
       endMaxSecInput,
       netherCostInput,
-      rangeFilter.startDate,
-      rangeFilter.endDate,
-      rangeFilter.recentRuns,
-      rangeFilter.minWorldNum,
-      rangeFilter.maxWorldNum,
+      effStartDate,
+      effEndDate,
+      effRecentRuns,
+      effMinWorldNum,
+      effMaxWorldNum,
+      autoRecency,
       mode,
       customDraft,
     ]
@@ -324,17 +337,18 @@ export function TargetSplitsView({
     [buildRequestPayload, category.id, onCurrentPbResolved]
   );
 
-  // Auto-calculate on category / global range / mode / sync change
+  // Auto-calculate on category / range / recency mode / policy mode / sync change
   useEffect(() => {
     void runCalculate(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     category.id,
-    rangeFilter.startDate,
-    rangeFilter.endDate,
-    rangeFilter.recentRuns,
-    rangeFilter.minWorldNum,
-    rangeFilter.maxWorldNum,
+    effStartDate,
+    effEndDate,
+    effRecentRuns,
+    effMinWorldNum,
+    effMaxWorldNum,
+    autoRecency,
     mode,
     zeroCycleOnly,
     refreshNonce,
@@ -529,9 +543,34 @@ export function TargetSplitsView({
             </h2>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="hidden text-[11px] text-slate-400 md:inline">
-              各スプリットの「ここを過ぎたらリセット」基準を自動算出します
-            </span>
+            <div className="inline-flex items-center gap-1.5">
+              <span className="text-[11px] text-slate-400">データ選定:</span>
+              <div className="inline-flex rounded-md bg-slate-900 p-0.5 ring-1 ring-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setAutoRecency(true)}
+                  className={`whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                    autoRecency
+                      ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  自動推定
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoRecency(false)}
+                  className={`whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                    !autoRecency
+                      ? "bg-slate-700 text-slate-100"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  上部フィルタ範囲
+                </button>
+              </div>
+              <InfoTip text="自動推定（推奨）は時系列交差検証で半減期を自動決定し、最近のランほど重く、終盤などサンプルが少ない区間は自動で過去まで緩やかに補完します（上部フィルタの影響を受けません）。" />
+            </div>
             <button
               type="button"
               onClick={() => setGuideOpen((v) => !v)}
@@ -581,10 +620,10 @@ export function TargetSplitsView({
               </div>
               <div>
                 <div className="mb-1 font-semibold text-violet-300">
-                  4. おすすめの使い方（期間フィルタ）
+                  4. 「自動推定」による現在実力の算出
                 </div>
                 <p className="m-0 text-[11px] text-slate-400">
-                  始めたばかりの頃の遅いランが混ざると数値がブレやすいため、画面上部の期間フィルタで<strong className="text-slate-200">「直近90日」や「直近30日」</strong>に絞って、今の実力ベースで見るのがおすすめです。
+                  デフォルトの<strong className="text-slate-200">自動推定</strong>では、時系列交差検証で最適な減衰半減期を自動決定し、序盤は直近の実力に追従しつつ終盤のサンプル不足も自動で補完します。特定の期間だけで検証したいときは「上部フィルタ範囲」に切り替えてください。
                 </p>
               </div>
             </div>
@@ -788,11 +827,21 @@ export function TargetSplitsView({
                 )}
               </div>
               {report.data_summary && (
-                <span className="rounded bg-slate-900/90 px-2 py-0.5 text-[11px] text-slate-300 tabular-nums ring-1 ring-slate-800">
-                  {report.data_summary.start_date} 〜 {report.data_summary.end_date} (
-                  {report.data_summary.active_hours}h / N=
-                  {report.data_summary.nether_count})
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                  {report.data_summary.auto_recency ? (
+                    <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-200 ring-1 ring-emerald-500/35">
+                      {report.data_summary.half_life_runs != null
+                        ? `自動推定: 半減期 ${report.data_summary.half_life_runs}ラン / 有効N=${Math.round(report.data_summary.effective_n ?? report.data_summary.nether_count)}${report.data_summary.effective_start_date ? `（実質 ${report.data_summary.effective_start_date}〜）` : ""}`
+                        : `自動推定: 分布安定のため全期間均等（N=${report.data_summary.nether_count}）`}
+                    </span>
+                  ) : (
+                    <span className="rounded bg-slate-900/90 px-2 py-0.5 text-slate-300 ring-1 ring-slate-800">
+                      指定範囲均等: {report.data_summary.start_date} 〜{" "}
+                      {report.data_summary.end_date} ({report.data_summary.active_hours}h / N=
+                      {report.data_summary.nether_count})
+                    </span>
+                  )}
+                </div>
               )}
             </div>
 
@@ -1085,7 +1134,14 @@ export function TargetSplitsView({
                 <thead>
                   <tr className="border-b border-slate-800 text-[11px] text-slate-400">
                     <th className="py-1.5 pr-2 font-medium">区間</th>
-                    <th className="px-2 py-1.5 text-right font-medium">N</th>
+                    <th className="px-2 py-1.5 text-right font-medium">
+                      <span className="inline-flex items-center justify-end gap-1">
+                        {report.data_summary?.auto_recency ? "有効N / 全N" : "N"}
+                        {report.data_summary?.auto_recency && (
+                          <InfoTip text="重み付け後の実効サンプル数（Kish N_eff）と全サンプル数です。終盤など全Nが少ない区間は自動で過去まで緩やかに拾います。" />
+                        )}
+                      </span>
+                    </th>
                     <th className="px-2 py-1.5 text-right font-medium">最速</th>
                     <th className="px-2 py-1.5 text-right font-medium">
                       <span className="inline-flex items-center justify-end gap-1">
@@ -1122,7 +1178,16 @@ export function TargetSplitsView({
                         {st.label}
                       </td>
                       <td className="whitespace-nowrap px-2 py-2 text-right text-slate-300">
-                        {st.count}
+                        {report.data_summary?.auto_recency &&
+                        st.n_eff !== undefined &&
+                        Math.round(st.n_eff) < st.count ? (
+                          <span>
+                            <b className="text-emerald-300">{Math.round(st.n_eff)}</b>
+                            <span className="text-slate-500"> / {st.count}</span>
+                          </span>
+                        ) : (
+                          st.count
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-2 py-2 text-right font-semibold text-emerald-400">
                         {fmtMmss(st.min_sec)}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import math
@@ -40,9 +41,11 @@ class DPStage:
     dist: list[int]
     fail_t: int
     raw_count: int
-    dist_weights: list[tuple[int, float]] = field(init=False)
+    dist_weights: list[tuple[int, float]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if self.dist_weights:
+            return
         n = len(self.dist)
         if n == 0:
             self.dist_weights = []
@@ -62,6 +65,153 @@ def _percentile(vals: list[int], p: float) -> float:
     return s[f] + (s[c] - s[f]) * (k - f)
 
 
+def _weighted_percentile(vals: list[float], weights: list[float], p: float) -> float:
+    if not vals:
+        return 0.0
+    pairs = sorted(zip(vals, weights, strict=True))
+    total_w = sum(weights)
+    if total_w <= 0:
+        return pairs[len(pairs) // 2][0]
+    target = (p / 100.0) * total_w
+    cum = 0.0
+    for val, w in pairs:
+        cum += w
+        if cum >= target:
+            return val
+    return pairs[-1][0]
+
+
+def _weighted_mean(vals: list[float], weights: list[float]) -> float:
+    total_w = sum(weights)
+    if not vals or total_w <= 0:
+        return 0.0
+    return sum(v * w for v, w in zip(vals, weights, strict=True)) / total_w
+
+
+def _effective_sample_size(weights: list[float]) -> float:
+    s1 = sum(weights)
+    s2 = sum(w * w for w in weights)
+    return (s1 * s1 / s2) if s2 > 0 else 0.0
+
+
+def _select_recency_half_life(values: list[float]) -> float:
+    """Select optimal exponential half-life (runs) via prequential CV + 1-SE rule.
+
+    Uses multi-quantile pinball loss (a strictly proper scoring rule for the full
+    predictive distribution) evaluated on the most recent 35% of runs, then applies
+    the standard 1-SE rule to prefer the widest / most stable window whose predictive
+    risk is statistically indistinguishable from the minimum.
+    """
+    n = len(values)
+    if n < 40:
+        return float("inf")
+    eval_start = max(25, int(n * 0.65))
+    candidates = (50.0, 80.0, 120.0, 180.0, 280.0, 450.0, 800.0, float("inf"))
+    qs = (0.1, 0.25, 0.5, 0.75, 0.9)
+    step = max(1, (n - eval_start) // 100)
+    eval_indices = list(range(eval_start, n, step))
+    if not eval_indices:
+        return float("inf")
+
+    summary: list[tuple[float, float, float]] = []
+    for h in candidates:
+        losses: list[float] = []
+        decay = 1.0 if math.isinf(h) else math.pow(0.5, 1.0 / h)
+        for i in eval_indices:
+            w_raw = [1.0] * i if math.isinf(h) else [decay ** (i - 1 - j) for j in range(i)]
+            w_tot = sum(w_raw)
+            inv_tot = 1.0 / w_tot
+            pairs = sorted(zip(values[:i], w_raw, strict=True))
+            y = values[i]
+            cum = 0.0
+            q_idx = 0
+            qvals: list[float] = []
+            for val, w in pairs:
+                cum += w * inv_tot
+                while q_idx < len(qs) and cum >= qs[q_idx]:
+                    qvals.append(val)
+                    q_idx += 1
+            while len(qvals) < len(qs):
+                qvals.append(pairs[-1][0])
+            l_i = sum(
+                (y - qv) * (q - (1.0 if y < qv else 0.0))
+                for q, qv in zip(qs, qvals, strict=True)
+            ) / len(qs)
+            losses.append(l_i)
+        mean_l = sum(losses) / len(losses)
+        var_l = (
+            sum((x - mean_l) ** 2 for x in losses) / (len(losses) - 1)
+            if len(losses) > 1
+            else 0.0
+        )
+        se_l = math.sqrt(var_l / len(losses))
+        summary.append((h, mean_l, se_l))
+
+    best_h, best_mean, best_se = min(summary, key=lambda x: x[1])
+    threshold = best_mean + best_se
+    return max((h for h, m, _ in summary if m <= threshold), default=best_h)
+
+
+def _compute_stage_recency_weights(
+    indices: list[int],
+    latest_idx: int,
+    base_h: float,
+    min_neff: float,
+) -> tuple[list[float], float, float]:
+    """Compute recency weights for sample indices, relaxing half-life to keep N_eff stable."""
+    if not indices:
+        return [], base_h, 0.0
+    if math.isinf(base_h):
+        return [1.0] * len(indices), float("inf"), float(len(indices))
+
+    target_neff = min(min_neff, len(indices) * 0.85)
+    h = base_h
+    max_span = max(1, latest_idx) * 4.0
+    for _ in range(14):
+        ws = [math.pow(0.5, max(0, latest_idx - idx) / h) for idx in indices]
+        neff = _effective_sample_size(ws)
+        if neff >= target_neff:
+            return ws, h, neff
+        h *= 1.6
+        if h > max_span:
+            break
+    return [1.0] * len(indices), float("inf"), float(len(indices))
+
+
+def _effective_window_start_date(
+    runs: list[dict[str, Any]],
+    indices: list[int],
+    weights: list[float],
+    coverage: float = 0.90,
+) -> str | None:
+    """Return the date at which cumulative weight from newest runs reaches `coverage`."""
+    total_w = sum(weights)
+    if total_w <= 0 or not indices:
+        return None
+    target_w = total_w * coverage
+    cum = 0.0
+    start_date: str | None = None
+    for idx, w in zip(reversed(indices), reversed(weights), strict=True):
+        d = str(runs[idx].get("date_only") or "")
+        if d:
+            start_date = d
+        cum += w
+        if cum >= target_w:
+            break
+    return start_date
+
+
+def _build_dist_weights(vals: list[int], weights: list[float]) -> list[tuple[int, float]]:
+    total_w = sum(weights)
+    if not vals or total_w <= 0:
+        return []
+    acc: dict[int, float] = {}
+    inv_total = 1.0 / total_w
+    for v, w in zip(vals, weights, strict=True):
+        acc[v] = acc.get(v, 0.0) + w * inv_total
+    return sorted(acc.items())
+
+
 def parse_mmss(time_str: str) -> int:
     """Parse M:SS or XmYYs string into integer seconds."""
     cleaned = time_str.strip().lower()
@@ -76,55 +226,113 @@ def parse_mmss(time_str: str) -> int:
     raise ValueError(f"Invalid time format '{time_str}'. Use M:SS (e.g. 14:25).")
 
 
+def _extract_segment_durations_with_indices(
+    runs: list[dict[str, Any]],
+    from_key: str,
+    to_key: str,
+    max_sec: int = 2400,
+) -> tuple[list[int], list[int]]:
+    idxs: list[int] = []
+    vals: list[int] = []
+    for i, r in enumerate(runs):
+        sp = r["splits"]
+        if from_key in sp and to_key in sp:
+            delta = round(float(sp[to_key]) - float(sp[from_key]))
+            if 1 <= delta <= max_sec:
+                idxs.append(i)
+                vals.append(delta)
+    return idxs, vals
+
+
 def _extract_segment_durations(
     runs: list[dict[str, Any]],
     from_key: str,
     to_key: str,
     max_sec: int = 2400,
 ) -> list[int]:
-    vals: list[int] = []
-    for r in runs:
-        sp = r["splits"]
-        if from_key in sp and to_key in sp:
-            delta = round(float(sp[to_key]) - float(sp[from_key]))
-            if 1 <= delta <= max_sec:
-                vals.append(delta)
+    _, vals = _extract_segment_durations_with_indices(runs, from_key, to_key, max_sec)
     return vals
 
 
 def _compute_stage_conversion(
-    runs: list[dict[str, Any]], from_key: str, to_key: str
+    runs: list[dict[str, Any]],
+    from_key: str,
+    to_key: str,
+    *,
+    latest_idx: int | None = None,
+    half_life: float = float("inf"),
 ) -> float:
     """Compute pure conversion rate on good-pace (<= P60) runs reaching from_key."""
-    reached = [r for r in runs if from_key in r["splits"]]
-    if not reached:
+    reached_idxs = [i for i, r in enumerate(runs) if from_key in r["splits"]]
+    if not reached_idxs:
         return 0.5
-    if len(reached) >= 6:
-        times = [round(float(r["splits"][from_key])) for r in reached]
-        p60 = _percentile(times, 60.0)
-        good_pace = [r for r in reached if float(r["splits"][from_key]) <= p60]
+    if latest_idx is not None and not math.isinf(half_life):
+        r_ws, _, _ = _compute_stage_recency_weights(
+            reached_idxs, latest_idx, half_life, min_neff=25.0
+        )
     else:
-        good_pace = reached
-    if not good_pace:
-        good_pace = reached
-    conv = sum(1 for r in good_pace if to_key in r["splits"]) / len(good_pace)
+        r_ws = [1.0] * len(reached_idxs)
+    r_times = [float(runs[i]["splits"][from_key]) for i in reached_idxs]
+
+    if len(reached_idxs) >= 6:
+        p60 = _weighted_percentile(r_times, r_ws, 60.0)
+        gp_tot = 0.0
+        gp_pass = 0.0
+        for i, w, t in zip(reached_idxs, r_ws, r_times, strict=True):
+            if t <= p60:
+                gp_tot += w
+                if to_key in runs[i]["splits"]:
+                    gp_pass += w
+        conv = (gp_pass / gp_tot) if gp_tot > 0 else 0.5
+    else:
+        tot = sum(r_ws)
+        passed = sum(
+            w for i, w in zip(reached_idxs, r_ws, strict=True) if to_key in runs[i]["splits"]
+        )
+        conv = (passed / tot) if tot > 0 else 0.5
     return max(0.05, min(0.98, conv))
 
 
 def _compute_stage_fail_time(
-    runs: list[dict[str, Any]], from_key: str, to_key: str
+    runs: list[dict[str, Any]],
+    from_key: str,
+    to_key: str,
+    *,
+    latest_idx: int | None = None,
+    half_life: float = float("inf"),
 ) -> int:
     """Empirical median extra seconds spent after from_key before failing to reach to_key."""
-    extras: list[int] = []
-    for r in runs:
+    fail_idxs: list[int] = []
+    extras: list[float] = []
+    for i, r in enumerate(runs):
         sp = r["splits"]
         if from_key in sp and to_key not in sp:
             extra = round(float(r["duration_sec"]) - float(sp[from_key]))
             if 1 <= extra <= 1800:
-                extras.append(extra)
+                fail_idxs.append(i)
+                extras.append(float(extra))
     if not extras:
         return 60
-    return max(5, min(600, round(statistics.median(extras))))
+    if latest_idx is not None and not math.isinf(half_life):
+        f_ws, _, _ = _compute_stage_recency_weights(
+            fail_idxs, latest_idx, half_life, min_neff=20.0
+        )
+        med = _weighted_percentile(extras, f_ws, 50.0)
+    else:
+        med = statistics.median(extras)
+    return max(5, min(600, round(med)))
+
+
+def _normalize_ow_weights(
+    ow_vals: list[int],
+    ow_weights: list[tuple[int, float]] | None,
+    target: int,
+) -> list[tuple[int, float]]:
+    if ow_weights is not None:
+        return [(t, w) for t, w in ow_weights if t <= target]
+    ow_counts = Counter(t for t in ow_vals if t <= target)
+    inv_ow = 1.0 / len(ow_vals)
+    return [(t, c * inv_ow) for t, c in ow_counts.items()]
 
 
 def solve_bellman_optimal(
@@ -132,12 +340,12 @@ def solve_bellman_optimal(
     ow_vals: list[int],
     avg_sec_to_get_nether: float,
     target: int,
+    *,
+    ow_weights: list[tuple[int, float]] | None = None,
 ) -> dict[str, int]:
     """Find optimal reset cutoffs maximizing PB/hour via Dinkelbach + Bellman DP."""
     k_count = len(stages)
-    ow_counts = Counter(t for t in ow_vals if t <= target)
-    inv_ow = 1.0 / len(ow_vals)
-    ow_weights = [(t, c * inv_ow) for t, c in ow_counts.items()]
+    eff_ow_weights = _normalize_ow_weights(ow_vals, ow_weights, target)
 
     def eval_lam(lam: float) -> tuple[float, dict[str, int]]:
         v_next = [1.0] * (target + 1)
@@ -169,7 +377,7 @@ def solve_bellman_optimal(
             v_next = v_curr
 
         v_start = (
-            sum(w * v_next[t] for t, w in ow_weights) - lam * avg_sec_to_get_nether
+            sum(w * v_next[t] for t, w in eff_ow_weights) - lam * avg_sec_to_get_nether
         )
         return v_start, cuts
 
@@ -226,6 +434,8 @@ def evaluate_policy(
     avg_sec_to_get_nether: float,
     target: int,
     policy: dict[str, int],
+    *,
+    ow_weights: list[tuple[int, float]] | None = None,
 ) -> tuple[float, float, float]:
     """Return (pb_prob_per_nether, avg_sec_per_nether_attempt, hours_per_pb)."""
     p_next = [1.0] * (target + 1)
@@ -236,9 +446,9 @@ def evaluate_policy(
         lim = policy.get(st.from_key, target)
         p_next, t_next = _propagate_stage(st, lim, target, p_next, t_next)
 
-    inv_ow = 1.0 / len(ow_vals)
-    ep_n = sum(p_next[t] for t in ow_vals if t <= target) * inv_ow
-    et_n = avg_sec_to_get_nether + sum(t_next[t] for t in ow_vals if t <= target) * inv_ow
+    eff_ow_weights = _normalize_ow_weights(ow_vals, ow_weights, target)
+    ep_n = sum(w * p_next[t] for t, w in eff_ow_weights)
+    et_n = avg_sec_to_get_nether + sum(w * t_next[t] for t, w in eff_ow_weights)
     hrs_per_pb = (et_n / ep_n) / 3600.0 if ep_n > 0 else float("inf")
     return ep_n, et_n, hrs_per_pb
 
@@ -252,6 +462,7 @@ def build_sweet_spot_policy(
     *,
     single_split_eff: float = 0.98,
     keep_late_optimal: bool = True,
+    ow_weights: list[tuple[int, float]] | None = None,
 ) -> tuple[dict[str, int], float]:
     k_count = len(stages)
     # Precompute suffix (P, T) tables for opt_cuts once so stage-k checks skip k+1..K-1
@@ -265,12 +476,10 @@ def build_sweet_spot_policy(
             st, opt_cuts[st.from_key], target, p_suffix[k + 1], t_suffix[k + 1]
         )
 
-    ow_counts = Counter(t for t in ow_vals if t <= target)
-    inv_ow = 1.0 / len(ow_vals)
-    ow_weights = [(t, c * inv_ow) for t, c in ow_counts.items()]
+    eff_ow_weights = _normalize_ow_weights(ow_vals, ow_weights, target)
 
-    ep_opt = sum(w * p_suffix[0][t] for t, w in ow_weights)
-    et_opt = avg_sec_to_get_nether + sum(w * t_suffix[0][t] for t, w in ow_weights)
+    ep_opt = sum(w * p_suffix[0][t] for t, w in eff_ow_weights)
+    et_opt = avg_sec_to_get_nether + sum(w * t_suffix[0][t] for t, w in eff_ow_weights)
     opt_hrs = (et_opt / ep_opt) / 3600.0 if ep_opt > 0 else float("inf")
     if not math.isfinite(opt_hrs):
         return dict(opt_cuts), opt_hrs
@@ -288,10 +497,10 @@ def build_sweet_spot_policy(
             p_vec, t_vec = _propagate_stage(
                 st_j, opt_cuts[st_j.from_key], target, p_vec, t_vec
             )
-        ep = sum(w * p_vec[t] for t, w in ow_weights)
+        ep = sum(w * p_vec[t] for t, w in eff_ow_weights)
         if ep <= 0:
             return float("inf")
-        et = avg_sec_to_get_nether + sum(w * t_vec[t] for t, w in ow_weights)
+        et = avg_sec_to_get_nether + sum(w * t_vec[t] for t, w in eff_ow_weights)
         return (et / ep) / 3600.0
 
     pol: dict[str, int] = {}
@@ -350,6 +559,7 @@ def calculate_target_splits(
     recent_runs: int | None = None,
     min_world_num: int | None = None,
     max_world_num: int | None = None,
+    auto_recency: bool | None = None,
     mode: PolicyMode = "best-real",
     end_clear_rate: float | None = None,
     end_max_sec: int | None = None,
@@ -360,7 +570,13 @@ def calculate_target_splits(
     cat_id = category.id
     warnings: list[str] = []
 
-    # 1. Load all runs for PB detection + filtered runs for empirical distributions
+    has_manual_range = any(
+        x is not None
+        for x in (start_date, end_date, recent_runs, min_world_num, max_world_num)
+    )
+    use_auto_recency = (not has_manual_range) if auto_recency is None else bool(auto_recency)
+
+    # 1. Load all runs for PB detection + active run set for empirical distributions
     all_run_rows = conn.execute(
         "SELECT world_num, date_only, duration_sec, splits_json, status, is_pb "
         "FROM category_runs WHERE category_id = ? ORDER BY world_num",
@@ -404,16 +620,19 @@ def calculate_target_splits(
             }
         target_sec = max(60, current_pb - 1)
 
-    filtered_runs = [
-        r
-        for r in all_runs
-        if (not start_date or r["date_only"] >= start_date)
-        and (not end_date or r["date_only"] <= end_date)
-        and (min_world_num is None or r["world_num"] >= min_world_num)
-        and (max_world_num is None or r["world_num"] <= max_world_num)
-    ]
-    if recent_runs is not None and recent_runs > 0 and len(filtered_runs) > recent_runs:
-        filtered_runs = filtered_runs[-recent_runs:]
+    if use_auto_recency:
+        filtered_runs = list(all_runs)
+    else:
+        filtered_runs = [
+            r
+            for r in all_runs
+            if (not start_date or r["date_only"] >= start_date)
+            and (not end_date or r["date_only"] <= end_date)
+            and (min_world_num is None or r["world_num"] >= min_world_num)
+            and (max_world_num is None or r["world_num"] <= max_world_num)
+        ]
+        if recent_runs is not None and recent_runs > 0 and len(filtered_runs) > recent_runs:
+            filtered_runs = filtered_runs[-recent_runs:]
     nether_runs = [r for r in filtered_runs if "nether_in" in r["splits"]]
 
     if len(nether_runs) < 3:
@@ -430,14 +649,47 @@ def calculate_target_splits(
             "stage_stats": [],
         }
 
-    # 2. Active play time & Nether generation cost from log_files
+    latest_run_idx = len(nether_runs) - 1
+
+    # 2. OW distribution & automatic recency half-life selection (Prequential CV + 1-SE)
+    ow_idxs: list[int] = []
+    ow_vals: list[int] = []
+    for i, r in enumerate(nether_runs):
+        n_sec = float(r["splits"]["nether_in"])
+        if 15 <= n_sec <= 1200:
+            ow_idxs.append(i)
+            ow_vals.append(round(n_sec))
+    if not ow_vals:
+        ow_idxs = list(range(len(nether_runs)))
+        ow_vals = [max(30, round(float(r["splits"]["nether_in"]))) for r in nether_runs]
+
+    if use_auto_recency:
+        base_half_life = _select_recency_half_life([float(v) for v in ow_vals])
+        ow_sample_ws, ow_half_life, ow_neff = _compute_stage_recency_weights(
+            ow_idxs, latest_run_idx, base_half_life, min_neff=50.0
+        )
+        effective_start_date = _effective_window_start_date(
+            nether_runs, ow_idxs, ow_sample_ws, coverage=0.90
+        )
+    else:
+        base_half_life = float("inf")
+        ow_half_life = float("inf")
+        ow_sample_ws = [1.0] * len(ow_vals)
+        ow_neff = float(len(ow_vals))
+        effective_start_date = None
+
+    ow_dist_weights = _build_dist_weights(ow_vals, ow_sample_ws)
+    ow_mean_sec = _weighted_mean([float(v) for v in ow_vals], ow_sample_ws)
+
+    # 3. Log-aligned active play time & Nether generation cost
     run_dates = [r["date_only"] for r in nether_runs if r["date_only"]]
-    log_start = start_date
-    log_end = end_date
-    if (recent_runs is not None or min_world_num is not None) and not log_start and run_dates:
-        log_start = min(run_dates)
-    if (recent_runs is not None or max_world_num is not None) and not log_end and run_dates:
-        log_end = max(run_dates)
+    log_start = None if use_auto_recency else start_date
+    log_end = None if use_auto_recency else end_date
+    if not use_auto_recency:
+        if (recent_runs is not None or min_world_num is not None) and not log_start and run_dates:
+            log_start = min(run_dates)
+        if (recent_runs is not None or max_world_num is not None) and not log_end and run_dates:
+            log_end = max(run_dates)
 
     lf_clauses = ["category_id = ?"]
     lf_params: list[Any] = [cat_id]
@@ -448,49 +700,93 @@ def calculate_target_splits(
         lf_clauses.append("file_date <= ?")
         lf_params.append(log_end)
 
-    lf_row = conn.execute(
-        f"SELECT COUNT(*) AS cnt, COALESCE(SUM(active_sec), 0) AS tot_active, "
-        f"SUM(CASE WHEN file_date IS NULL THEN 1 ELSE 0 END) AS missing_meta "
-        f"FROM log_files WHERE {' AND '.join(lf_clauses)}",
+    lf_rows = conn.execute(
+        f"SELECT file_date, COUNT(*) AS cnt, COALESCE(SUM(active_sec), 0) AS active_sec "
+        f"FROM log_files WHERE {' AND '.join(lf_clauses)} "
+        f"GROUP BY file_date ORDER BY file_date",
         lf_params,
-    ).fetchone()
-    tot_active_sec = int(lf_row["tot_active"]) if lf_row else 0
-    log_files_cnt = int(lf_row["cnt"]) if lf_row else 0
+    ).fetchall()
+    log_files_cnt = sum(int(r["cnt"]) for r in lf_rows)
+    tot_active_sec = sum(int(r["active_sec"]) for r in lf_rows)
+
+    dated_logs: list[tuple[str, float]] = [
+        (str(r["file_date"]), float(r["active_sec"]))
+        for r in lf_rows
+        if r["file_date"] and float(r["active_sec"]) > 0
+    ]
 
     if tot_active_sec == 0:
         warnings.append(
             "ログのアクティブ時間が未集計です。正確なネザー生成コストを反映するため「今すぐ同期」を1回実行してください。"
         )
 
-    ow_vals = [
-        round(float(r["splits"]["nether_in"]))
-        for r in nether_runs
-        if 15 <= float(r["splits"]["nether_in"]) <= 1200
-    ]
-    if not ow_vals:
-        ow_vals = [max(30, round(float(r["splits"]["nether_in"]))) for r in nether_runs]
+    # Pair only runs inside the log-covered date span against log active time (avoids legacy log-gap distortion)
+    if dated_logs:
+        log_min_date = dated_logs[0][0]
+        log_max_date = dated_logs[-1][0]
+        runs_by_date: dict[str, list[tuple[int, float]]] = {}
+        dated_run_dates: list[str] = []
+        dated_run_indices: list[int] = []
+        for idx, r in enumerate(nether_runs):
+            d = r["date_only"]
+            if d:
+                dated_run_dates.append(d)
+                dated_run_indices.append(idx)
+                if log_min_date <= d <= log_max_date:
+                    post_sec = max(
+                        0.0, min(2400.0, r["duration_sec"] - float(r["splits"]["nether_in"]))
+                    )
+                    runs_by_date.setdefault(d, []).append((idx, post_sec))
 
-    post_nether_sec = sum(
-        max(0.0, min(2400.0, r["duration_sec"] - float(r["splits"]["nether_in"])))
-        for r in nether_runs
-    )
-    if tot_active_sec > post_nether_sec:
-        empirical_nether_cost = max(30.0, (tot_active_sec - post_nether_sec) / len(nether_runs))
-    else:
-        empirical_nether_cost = max(60.0, statistics.mean(ow_vals))
-        if tot_active_sec > 0:
+        w_active_sec = 0.0
+        w_nethers = 0.0
+        w_post_sec = 0.0
+        for log_d, active_s in dated_logs:
+            day_runs = runs_by_date.get(log_d)
+            if day_runs:
+                mid_idx = day_runs[len(day_runs) // 2][0]
+                day_n = len(day_runs)
+                day_post = sum(p for _, p in day_runs)
+            else:
+                pos = bisect.bisect_left(dated_run_dates, log_d)
+                if pos >= len(dated_run_indices):
+                    mid_idx = latest_run_idx
+                else:
+                    mid_idx = dated_run_indices[pos]
+                day_n = 0
+                day_post = 0.0
+            w_day = (
+                1.0
+                if math.isinf(ow_half_life)
+                else math.pow(0.5, max(0, latest_run_idx - mid_idx) / ow_half_life)
+            )
+            w_active_sec += w_day * active_s
+            w_nethers += w_day * day_n
+            w_post_sec += w_day * day_post
+
+        if w_nethers > 0 and w_active_sec > w_post_sec:
+            empirical_nether_cost = max(30.0, (w_active_sec - w_post_sec) / w_nethers)
+            nph = w_nethers / (w_active_sec / 3600.0)
+        elif w_nethers > 0 and w_active_sec > 0:
+            empirical_nether_cost = max(60.0, ow_mean_sec)
+            nph = w_nethers / (w_active_sec / 3600.0)
             warnings.append(
                 "対象期間のログ時間とラン記録の対応が一部不足しているため、ネザー生成コストをOW実測平均から推定しています。"
             )
+        else:
+            empirical_nether_cost = max(60.0, ow_mean_sec)
+            nph = (len(nether_runs) / (tot_active_sec / 3600.0)) if tot_active_sec > 0 else 0.0
+    else:
+        empirical_nether_cost = max(60.0, ow_mean_sec)
+        nph = 0.0
 
     used_nether_cost = (
         max(10.0, float(nether_cost_override_sec))
         if nether_cost_override_sec is not None
         else empirical_nether_cost
     )
-    nph = (len(nether_runs) / (tot_active_sec / 3600.0)) if tot_active_sec > 0 else 0.0
 
-    # 3. Dynamically prune optional intermediate stages that lack enough samples
+    # 4. Dynamically prune optional intermediate stages that lack enough samples
     active_chain: list[str] = ["nether_in"]
     for st_key in CORE_SPLIT_CHAIN[1:]:
         if st_key in OPTIONAL_INTERMEDIATE_STAGES:
@@ -504,7 +800,8 @@ def calculate_target_splits(
                 continue
         active_chain.append(st_key)
 
-    # 4. Build DP stages with empirical IGT distributions, conversion rates, and fail times
+    # 5. Build DP stages with (optionally recency-weighted) empirical IGT distributions
+    ow_vals_f = [float(v) for v in ow_vals]
     stages: list[DPStage] = []
     stage_stats: list[dict[str, Any]] = [
         {
@@ -512,11 +809,12 @@ def calculate_target_splits(
             "to_key": "nether_in",
             "label": "OW → nether in",
             "count": len(ow_vals),
+            "n_eff": round(ow_neff, 1),
             "min_sec": min(ow_vals),
-            "p25_sec": round(_percentile(ow_vals, 25)),
-            "median_sec": round(statistics.median(ow_vals)),
-            "mean_sec": round(statistics.mean(ow_vals)),
-            "p75_sec": round(_percentile(ow_vals, 75)),
+            "p25_sec": round(_weighted_percentile(ow_vals_f, ow_sample_ws, 25)),
+            "median_sec": round(_weighted_percentile(ow_vals_f, ow_sample_ws, 50)),
+            "mean_sec": round(ow_mean_sec),
+            "p75_sec": round(_weighted_percentile(ow_vals_f, ow_sample_ws, 75)),
             "p_surv": None,
             "fail_sec": None,
         }
@@ -526,19 +824,20 @@ def calculate_target_splits(
         curr_k = active_chain[idx]
         next_k = active_chain[idx + 1]
         # Prefer filtered runs; fall back to all_runs if late-game sample count is tiny
-        dist = _extract_segment_durations(nether_runs, curr_k, next_k)
+        seg_idxs, dist = _extract_segment_durations_with_indices(nether_runs, curr_k, next_k)
         used_fallback_all = False
         if len(dist) < 3 and len(all_runs) > len(nether_runs):
-            all_dist = _extract_segment_durations(all_runs, curr_k, next_k)
+            all_idxs, all_dist = _extract_segment_durations_with_indices(all_runs, curr_k, next_k)
             if len(all_dist) > len(dist):
-                dist = all_dist
+                seg_idxs, dist = all_idxs, all_dist
                 used_fallback_all = True
 
         # Optional End fight max-time filter (e.g. zero-cycle <= 65s)
         if curr_k == "end_in" and next_k == "clear" and end_max_sec is not None:
-            fast_end = [d for d in dist if d <= end_max_sec]
-            if fast_end:
-                dist = fast_end
+            fast_pairs = [(i, d) for i, d in zip(seg_idxs, dist, strict=True) if d <= end_max_sec]
+            if fast_pairs:
+                seg_idxs = [i for i, _ in fast_pairs]
+                dist = [d for _, d in fast_pairs]
             else:
                 warnings.append(
                     f"end in → clear で {fmt_mmss(end_max_sec)} 以下の完走実績がないため全完走データを使用しました。"
@@ -568,12 +867,34 @@ def calculate_target_splits(
             )
 
         conv_source = all_runs if used_fallback_all else nether_runs
+        src_latest_idx = len(conv_source) - 1
+        if use_auto_recency and not used_fallback_all:
+            seg_ws, stage_h, stage_neff = _compute_stage_recency_weights(
+                seg_idxs, src_latest_idx, base_half_life, min_neff=25.0
+            )
+        else:
+            seg_ws = [1.0] * len(dist)
+            stage_h = float("inf")
+            stage_neff = float(len(dist))
+
         p_surv = (
             max(0.05, min(1.0, float(end_clear_rate)))
             if (curr_k == "end_in" and end_clear_rate is not None)
-            else _compute_stage_conversion(conv_source, curr_k, next_k)
+            else _compute_stage_conversion(
+                conv_source,
+                curr_k,
+                next_k,
+                latest_idx=src_latest_idx if use_auto_recency and not used_fallback_all else None,
+                half_life=stage_h,
+            )
         )
-        fail_t = _compute_stage_fail_time(conv_source, curr_k, next_k)
+        fail_t = _compute_stage_fail_time(
+            conv_source,
+            curr_k,
+            next_k,
+            latest_idx=src_latest_idx if use_auto_recency and not used_fallback_all else None,
+            half_life=stage_h,
+        )
 
         seg_label = f"{STAGE_META[curr_k]['label']} → {STAGE_META[next_k]['label']}"
         stages.append(
@@ -585,19 +906,22 @@ def calculate_target_splits(
                 dist=dist,
                 fail_t=fail_t,
                 raw_count=len(dist),
+                dist_weights=_build_dist_weights(dist, seg_ws),
             )
         )
+        dist_f = [float(v) for v in dist]
         stage_stats.append(
             {
                 "from_key": curr_k,
                 "to_key": next_k,
                 "label": seg_label,
                 "count": len(dist),
+                "n_eff": round(stage_neff, 1),
                 "min_sec": min(dist),
-                "p25_sec": round(_percentile(dist, 25)),
-                "median_sec": round(statistics.median(dist)),
-                "mean_sec": round(statistics.mean(dist)),
-                "p75_sec": round(_percentile(dist, 75)),
+                "p25_sec": round(_weighted_percentile(dist_f, seg_ws, 25)),
+                "median_sec": round(_weighted_percentile(dist_f, seg_ws, 50)),
+                "mean_sec": round(_weighted_mean(dist_f, seg_ws)),
+                "p75_sec": round(_weighted_percentile(dist_f, seg_ws, 75)),
                 "p_surv": round(p_surv * 100.0, 1),
                 "fail_sec": fail_t,
             }
@@ -622,10 +946,12 @@ def calculate_target_splits(
             "stage_stats": stage_stats,
         }
 
-    # 5. Solve Bellman optimal & selected sweet-spot policy
-    opt_cuts = solve_bellman_optimal(stages, ow_vals, used_nether_cost, target_sec)
+    # 6. Solve Bellman optimal & selected sweet-spot policy
+    opt_cuts = solve_bellman_optimal(
+        stages, ow_vals, used_nether_cost, target_sec, ow_weights=ow_dist_weights
+    )
     opt_ep, opt_et, opt_hrs = evaluate_policy(
-        stages, ow_vals, used_nether_cost, target_sec, opt_cuts
+        stages, ow_vals, used_nether_cost, target_sec, opt_cuts, ow_weights=ow_dist_weights
     )
 
     if mode == "bellman-opt":
@@ -639,6 +965,7 @@ def calculate_target_splits(
             opt_cuts,
             single_split_eff=0.98,
             keep_late_optimal=True,
+            ow_weights=ow_dist_weights,
         )
     elif mode == "sweet-98":
         pol, _ = build_sweet_spot_policy(
@@ -649,6 +976,7 @@ def calculate_target_splits(
             opt_cuts,
             single_split_eff=0.98,
             keep_late_optimal=False,
+            ow_weights=ow_dist_weights,
         )
     else:
         pol, _ = build_sweet_spot_policy(
@@ -659,6 +987,7 @@ def calculate_target_splits(
             opt_cuts,
             single_split_eff=0.95,
             keep_late_optimal=False,
+            ow_weights=ow_dist_weights,
         )
 
     # Enforce monotonic non-decreasing order
@@ -669,7 +998,7 @@ def calculate_target_splits(
         prev_val = pol[k]
 
     pol_ep, pol_et, pol_hrs = evaluate_policy(
-        stages, ow_vals, used_nether_cost, target_sec, pol
+        stages, ow_vals, used_nether_cost, target_sec, pol, ow_weights=ow_dist_weights
     )
 
     # Optional What-if evaluation for user-adjusted cutoffs
@@ -681,11 +1010,16 @@ def calculate_target_splits(
             for st in stages
         }
         c_ep, c_et, c_hrs = evaluate_policy(
-            stages, ow_vals, used_nether_cost, target_sec, normalized_custom
+            stages,
+            ow_vals,
+            used_nether_cost,
+            target_sec,
+            normalized_custom,
+            ow_weights=ow_dist_weights,
         )
         custom_metrics = _format_metrics(c_ep, c_et, c_hrs, opt_hrs)
 
-    # 6. Build output split table & exportable text
+    # 7. Build output split table & exportable text
     splits_out: list[dict[str, Any]] = []
     export_lines: list[str] = []
     prev_t = 0
@@ -746,6 +1080,10 @@ def calculate_target_splits(
             "empirical_nether_cost_sec": round(empirical_nether_cost, 1),
             "used_nether_cost_sec": round(used_nether_cost, 1),
             "total_runs_in_range": len(filtered_runs),
+            "auto_recency": use_auto_recency,
+            "half_life_runs": None if math.isinf(base_half_life) else round(base_half_life),
+            "effective_n": round(ow_neff, 1),
+            "effective_start_date": effective_start_date,
         },
         "optimal_metrics": _format_metrics(opt_ep, opt_et, opt_hrs, opt_hrs),
         "metrics": _format_metrics(pol_ep, pol_et, pol_hrs, opt_hrs),
@@ -779,6 +1117,7 @@ def get_or_calculate_target_splits(
     recent_runs: int | None = None,
     min_world_num: int | None = None,
     max_world_num: int | None = None,
+    auto_recency: bool | None = None,
     mode: PolicyMode = "best-real",
     end_clear_rate: float | None = None,
     end_max_sec: int | None = None,
@@ -786,15 +1125,22 @@ def get_or_calculate_target_splits(
     custom_cutoffs: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Return SQLite-cached target splits if fresh for current sync, else compute & store."""
+    has_manual_range = any(
+        x is not None
+        for x in (start_date, end_date, recent_runs, min_world_num, max_world_num)
+    )
+    use_auto = (not has_manual_range) if auto_recency is None else bool(auto_recency)
     synced_at = _get_category_synced_at(conn, category.id)
     cache_key = _build_cache_key(
         {
+            "algo_v": 2,
+            "auto_recency": use_auto,
             "target_sec": target_sec,
-            "start_date": start_date,
-            "end_date": end_date,
-            "recent_runs": recent_runs,
-            "min_world_num": min_world_num,
-            "max_world_num": max_world_num,
+            "start_date": None if use_auto else start_date,
+            "end_date": None if use_auto else end_date,
+            "recent_runs": None if use_auto else recent_runs,
+            "min_world_num": None if use_auto else min_world_num,
+            "max_world_num": None if use_auto else max_world_num,
             "mode": mode,
             "end_clear_rate": end_clear_rate,
             "end_max_sec": end_max_sec,
@@ -822,6 +1168,7 @@ def get_or_calculate_target_splits(
         recent_runs=recent_runs,
         min_world_num=min_world_num,
         max_world_num=max_world_num,
+        auto_recency=use_auto,
         mode=mode,
         end_clear_rate=end_clear_rate,
         end_max_sec=end_max_sec,
@@ -854,4 +1201,4 @@ def prewarm_default_target_splits(
         "DELETE FROM target_splits_cache WHERE category_id = ?",
         (category.id,),
     )
-    get_or_calculate_target_splits(conn, category, mode="best-real")
+    get_or_calculate_target_splits(conn, category, auto_recency=True, mode="best-real")

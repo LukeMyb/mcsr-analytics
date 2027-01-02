@@ -257,6 +257,7 @@ def cmd_target_splits(
     target_str: str | None,
     since_date: str | None,
     until_date: str | None,
+    no_auto_recency: bool,
     mode: PolicyMode,
     end_rate: float | None,
     end_max_sec: int | None,
@@ -284,6 +285,7 @@ def cmd_target_splits(
 
     db_path = Path(cfg.app.db_path)
     init_db(db_path)
+    auto_recency = not (no_auto_recency or since_date or until_date)
     with get_connection(db_path) as conn:
         res = calculate_target_splits(
             conn,
@@ -291,6 +293,7 @@ def cmd_target_splits(
             target_sec=target_sec,
             start_date=since_date,
             end_date=until_date,
+            auto_recency=auto_recency,
             mode=mode,
             end_clear_rate=end_rate,
             end_max_sec=end_max_sec,
@@ -308,11 +311,20 @@ def cmd_target_splits(
     tgt_lbl = fmt_mmss(res["target_sec"])
     sob_lbl = fmt_mmss(res["sum_of_best_sec"])
 
+    recency_desc = ""
+    if ds.get("auto_recency"):
+        hl = ds.get("half_life_runs")
+        if hl is None:
+            recency_desc = f" | Auto(uniform, N_eff={ds['effective_n']})"
+        else:
+            recency_desc = (
+                f" | Auto(H={hl}, N_eff={ds['effective_n']}, ~{ds.get('effective_start_date')}..)"
+            )
     print(f"[{cat.label}] Target Splits ({pb_lbl} -> {tgt_lbl}, SoB={sob_lbl}, mode={mode})")
     print(
         f"Data   : {ds['start_date']} .. {ds['end_date']} | "
         f"{ds['active_hours']:.1f}h active | N={ds['nether_count']} (NPH {ds['nph']:.2f}) | "
-        f"Nether cost={fmt_mmss(ds['used_nether_cost_sec'])}"
+        f"Nether cost={fmt_mmss(ds['used_nether_cost_sec'])}{recency_desc}"
     )
     print(
         f"Result : {m['hours_per_pb']}h/PB "
@@ -417,8 +429,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ts.add_argument("category", help="Category id (e.g. rsg, fsg, hhh)")
     p_ts.add_argument("--target", default=None, help="Target clear time (M:SS, default: PB-1s)")
-    p_ts.add_argument("--since", default=None, help="Start date YYYY-MM-DD")
-    p_ts.add_argument("--until", default=None, help="End date YYYY-MM-DD")
+    p_ts.add_argument("--since", default=None, help="Start date YYYY-MM-DD (disables auto recency)")
+    p_ts.add_argument("--until", default=None, help="End date YYYY-MM-DD (disables auto recency)")
+    p_ts.add_argument(
+        "--no-auto-recency",
+        action="store_true",
+        help="Use uniform weights instead of automatic prequential-CV recency weighting",
+    )
     p_ts.add_argument(
         "--mode",
         choices=["best-real", "sweet-98", "sweet-95", "bellman-opt"],
@@ -476,6 +493,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.target,
                 args.since,
                 args.until,
+                args.no_auto_recency,
                 args.mode,
                 args.end_rate,
                 args.end_max_sec,

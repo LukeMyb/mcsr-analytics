@@ -219,6 +219,7 @@ export interface TargetSplitsRequest {
   recent_runs?: number | null;
   min_world_num?: number | null;
   max_world_num?: number | null;
+  auto_recency?: boolean | null;
   mode?: PolicyMode;
   end_clear_rate?: number | null;
   end_max_sec?: number | null;
@@ -254,6 +255,7 @@ export interface TargetStageStat {
   to_key: string;
   label: string;
   count: number;
+  n_eff?: number;
   min_sec: number;
   p25_sec: number;
   median_sec: number;
@@ -283,6 +285,10 @@ export interface TargetSplitsReport {
     empirical_nether_cost_sec: number;
     used_nether_cost_sec: number;
     total_runs_in_range: number;
+    auto_recency?: boolean;
+    half_life_runs?: number | null;
+    effective_n?: number;
+    effective_start_date?: string | null;
   };
   optimal_metrics?: TargetSplitMetrics;
   metrics?: TargetSplitMetrics;

@@ -258,3 +258,101 @@ def test_target_splits_sqlite_cache_and_prewarm(tmp_path: Path) -> None:
         assert r4["cached"] is True
 
 
+def test_target_splits_auto_recency_tracks_skill_improvement(tmp_path: Path) -> None:
+    """When a player dramatically improves over time, auto recency should pick a finite half-life
+    and produce faster weighted medians + lower hours/PB than uniform all-time weighting."""
+    db_path = tmp_path / "drift.db"
+    init_db(db_path)
+    cat = CategoryConfig(id="rsg", label="RSG", instance_dir=str(tmp_path))
+
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "INSERT INTO log_files (category_id, filename, mtime, size, parsed_at, file_date, active_sec) "
+            "VALUES ('rsg', '2026-10-01-1.log.gz', 1, 100, '2026-10-01T12:00:00', '2026-10-01', 144000)"
+        )
+        rows = []
+        for i in range(1, 161):
+            # First 80 runs: slow beginner era; last 80 runs: much faster current skill
+            slow = i <= 80
+            n = (360 if slow else 140) + (i % 5) * 10
+            b = n + (180 if slow else 70) + (i % 4) * 8
+            f = b + (320 if slow else 160) + (i % 4) * 12
+            rod = f + 35 + (i % 3) * 5
+            bl = rod + (140 if slow else 75) + (i % 3) * 8
+            sh = bl + (220 if slow else 110) + (i % 4) * 10
+            end = sh + 50 + (i % 3) * 6
+            clr = end + 60 + (i % 3) * 6
+
+            splits: dict[str, float] = {"nether_in": float(n)}
+            furthest = "nether_in"
+            status = "reset"
+            dur = float(n + 50)
+            if i % 2 == 0:
+                splits["bastion_in"] = float(b)
+                furthest = "bastion_in"
+                dur = float(b + 70)
+            if i % 4 == 0:
+                splits["fort_in"] = float(f)
+                splits["first_rod"] = float(rod)
+                furthest = "first_rod"
+                dur = float(rod + 60)
+            if i % 6 == 0:
+                splits["blind"] = float(bl)
+                splits["sh_in"] = float(sh)
+                splits["end_in"] = float(end)
+                furthest = "end_in"
+                dur = float(end + 40)
+            if i % 12 == 0:
+                splits["clear"] = float(clr)
+                furthest = "clear"
+                status = "clear"
+                dur = float(clr)
+
+            day = "2026-06-01" if slow else "2026-10-01"
+            rows.append(
+                (
+                    "rsg",
+                    i,
+                    f"Random Speedrun #{i}",
+                    f"{day} 12:00",
+                    day,
+                    1_780_000_000_000 + i * 1000,
+                    dur,
+                    json.dumps(splits),
+                    furthest,
+                    status,
+                    "CLEAR" if status == "clear" else "Reset",
+                    None,
+                    0,
+                    7 if "first_rod" in splits else 0,
+                    1 if i == 156 else 0,
+                    "record_json",
+                )
+            )
+        conn.executemany(
+            "INSERT INTO category_runs "
+            "(category_id, world_num, world_name, date, date_only, epoch_ms, duration_sec, "
+            "splits_json, furthest, status, outcome_short, death_msg, deaths, rods_collected, is_pb, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+
+        res_auto = calculate_target_splits(
+            conn, cat, target_sec=820, auto_recency=True, mode="best-real"
+        )
+        res_unif = calculate_target_splits(
+            conn, cat, target_sec=820, auto_recency=False, mode="best-real"
+        )
+
+    assert res_auto["feasible"] is True
+    assert res_unif["feasible"] is True
+    assert res_auto["data_summary"]["auto_recency"] is True
+    assert res_auto["data_summary"]["half_life_runs"] is not None
+    assert res_unif["data_summary"]["auto_recency"] is False
+    # Auto recency must track the newer faster skill distribution
+    assert res_auto["stage_stats"][0]["median_sec"] < res_unif["stage_stats"][0]["median_sec"]
+    assert res_auto["metrics"]["hours_per_pb"] < res_unif["metrics"]["hours_per_pb"]
+
+
+

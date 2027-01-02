@@ -58,6 +58,7 @@ class TargetSplitsRequest(BaseModel):
     recent_runs: int | None = Field(default=None, ge=1, le=100000)
     min_world_num: int | None = Field(default=None, ge=0)
     max_world_num: int | None = Field(default=None, ge=0)
+    auto_recency: bool | None = None
     mode: PolicyMode = "best-real"
     end_clear_rate: float | None = Field(default=None, ge=0.05, le=1.0)
     end_max_sec: int | None = Field(default=None, ge=15, le=1800)
@@ -493,6 +494,7 @@ def create_app(
                 recent_runs=payload.recent_runs,
                 min_world_num=payload.min_world_num,
                 max_world_num=payload.max_world_num,
+                auto_recency=payload.auto_recency,
                 mode=payload.mode,
                 end_clear_rate=payload.end_clear_rate,
                 end_max_sec=payload.end_max_sec,
