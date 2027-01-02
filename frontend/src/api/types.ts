@@ -12,12 +12,24 @@ export interface PathStatus {
   file_count?: number;
 }
 
+export interface DetectedInstanceSettings {
+  detected: boolean;
+  mc_version?: string | null;
+  run_type?: RunType;
+  world_prefix?: string;
+  hardcore_filter?: HardcoreFilter;
+  uses_seedqueue?: boolean | null;
+  keep_overworld_runs?: boolean;
+  reasons: string[];
+}
+
 export interface CategoryPaths {
   instance_dir: PathStatus;
   logs_dir: PathStatus;
   saves_dir: PathStatus;
   hermes_dir: PathStatus;
   pb_archive_dir: PathStatus;
+  detected?: DetectedInstanceSettings;
 }
 
 export interface CategorySyncState {

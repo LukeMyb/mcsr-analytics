@@ -54,14 +54,25 @@ def sync_categories(
         )
         global_rec_stats["elapsed_sec"] = round(time.perf_counter() - t_rec, 2)
 
+        # Pass 1: Sync logs & hermes for all target categories first so cross-category
+        # record ownership arbitration sees up-to-date evidence across every category.
+        per_cat_ingest: dict[str, tuple[float, dict[str, Any], dict[str, Any]]] = {}
         for cat in targets:
             t_cat = time.perf_counter()
             log_stats = sync_category_logs(
                 conn, cat, config.app.player_name, full_rescan=full_rescan
             )
             hermes_stats = sync_category_hermes(conn, cat, full_rescan=full_rescan)
+            per_cat_ingest[cat.id] = (t_cat, log_stats, hermes_stats)
+
+        # Pass 2: Materialize activity & run_reach with full-config exclusive ownership.
+        all_categories = list(config.categories)
+        for cat in targets:
+            t_cat, log_stats, hermes_stats = per_cat_ingest[cat.id]
             act_stats = rebuild_category_activity(conn, cat)
-            run_stats = rebuild_category_runs(conn, cat)
+            run_stats = rebuild_category_runs(
+                conn, cat, all_categories=all_categories
+            )
             merged_pb_count = len(load_merged_category_pbs(conn, cat.id))
             act_stats["pb_count"] = merged_pb_count
 
@@ -104,6 +115,35 @@ def sync_categories(
                     "run_reach": run_stats,
                     "synced_at": now_iso,
                 }
+            )
+
+        # Pass 2b: Refresh sibling categories sharing the same world_prefix when only
+        # a subset was synced, so newly ingested logs immediately evict any overlap.
+        target_ids = {c.id for c in targets}
+        target_prefixes = {c.world_prefix for c in targets}
+        for peer in all_categories:
+            if peer.id in target_ids or peer.world_prefix not in target_prefixes:
+                continue
+            has_state = conn.execute(
+                "SELECT 1 FROM category_sync_state WHERE category_id = ?",
+                (peer.id,),
+            ).fetchone()
+            if has_state is None:
+                continue
+            peer_run_stats = rebuild_category_runs(
+                conn, peer, all_categories=all_categories
+            )
+            peer_pb_count = len(load_merged_category_pbs(conn, peer.id))
+            conn.execute(
+                "UPDATE category_sync_state SET total_worlds = ?, max_log_wid = ?, "
+                "atum_attempts = ?, pb_count = ? WHERE category_id = ?",
+                (
+                    peer_run_stats["total_worlds"],
+                    peer_run_stats["max_log_wid"],
+                    peer_run_stats["atum_attempts"],
+                    peer_pb_count,
+                    peer.id,
+                ),
             )
 
     return {

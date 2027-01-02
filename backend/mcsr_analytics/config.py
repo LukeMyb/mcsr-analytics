@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
@@ -260,6 +261,132 @@ def _count_files(directory: Path, suffix: str | None = None) -> int:
         return 0
 
 
+RE_MOD_MC_VERSION = re.compile(r"\+(?:MC)?(\d+\.\d+\.\d+)(?=[.+_-]|$)", re.IGNORECASE)
+
+
+def detect_instance_settings(instance_path: Path) -> dict[str, Any]:
+    """Auto-detect MC version, hardcore filter, run type, and SeedQueue from an instance."""
+    if not instance_path.is_dir():
+        return {"detected": False, "reasons": []}
+
+    reasons: list[str] = []
+    mc_version: str | None = None
+
+    # 1. Launcher metadata (MCSRLauncher instance.json / MultiMC mmc-pack.json)
+    parent_dir = instance_path.parent
+    inst_json = parent_dir / "instance.json"
+    if inst_json.is_file():
+        try:
+            data = json.loads(inst_json.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict) and data.get("minecraftVersion"):
+                mc_version = str(data["minecraftVersion"]).strip()
+                reasons.append(f"MC {mc_version} (instance.json)")
+        except (OSError, ValueError):
+            pass
+
+    if mc_version is None:
+        mmc_pack = parent_dir / "mmc-pack.json"
+        if mmc_pack.is_file():
+            try:
+                data = json.loads(mmc_pack.read_text(encoding="utf-8", errors="ignore"))
+                for comp in data.get("components", []) if isinstance(data, dict) else []:
+                    if isinstance(comp, dict) and comp.get("uid") == "net.minecraft" and comp.get("version"):
+                        mc_version = str(comp["version"]).strip()
+                        reasons.append(f"MC {mc_version} (mmc-pack.json)")
+                        break
+            except (OSError, ValueError):
+                pass
+
+    # 2. Mods scan (SeedQueue, FSG, Half-Heart Hardcore, MC version fallback)
+    mods_dir = instance_path / "mods"
+    mod_names: list[str] = []
+    if mods_dir.is_dir():
+        try:
+            mod_names = [
+                entry.name.lower()
+                for entry in mods_dir.iterdir()
+                if entry.is_file() and entry.name.lower().endswith(".jar")
+            ]
+        except OSError:
+            mod_names = []
+
+    if mc_version is None and mod_names:
+        for name in mod_names:
+            m = RE_MOD_MC_VERSION.search(name)
+            if m:
+                mc_version = m.group(1)
+                reasons.append(f"MC {mc_version} (mods)")
+                break
+
+    has_seedqueue = any("seedqueue" in m for m in mod_names)
+    has_fsg_mod = (
+        any("fsg" in m for m in mod_names)
+        or (instance_path / "config" / "fsg-mod.json").is_file()
+    )
+    has_hhh_mod = any(
+        "half-heart-hardcore" in m or "half_heart_hardcore" in m for m in mod_names
+    )
+    has_other_hc_mod = any("hardcore" in m for m in mod_names) and not has_hhh_mod
+
+    # 3. Atum config (gameMode / fixed seed)
+    atum_gamemode = ""
+    atum_seed = ""
+    atum_json = instance_path / "config" / "mcsr" / "atum.json"
+    if atum_json.is_file():
+        try:
+            adata = json.loads(atum_json.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(adata, dict):
+                atum_gamemode = str(adata.get("gameMode") or "").strip().upper()
+                atum_seed = str(adata.get("seed") or "").strip()
+        except (OSError, ValueError):
+            pass
+
+    if has_fsg_mod:
+        run_type: Literal["random_seed", "set_seed", "any"] = "set_seed"
+        world_prefix = "Set Speedrun"
+        keep_overworld_runs = True
+        reasons.append("FSG Mod 検出")
+    elif atum_seed:
+        run_type = "set_seed"
+        world_prefix = "Set Speedrun"
+        keep_overworld_runs = False
+        reasons.append("Atum 固定シード (SSG)")
+    else:
+        run_type = "random_seed"
+        world_prefix = "Random Speedrun"
+        keep_overworld_runs = False
+
+    if atum_gamemode == "HARDCORE":
+        hardcore_filter: Literal["exclude", "only", "any"] = "only"
+        reasons.append("Atum: HARDCORE → ハードコアのみ")
+    elif has_hhh_mod:
+        # Half-Heart Hardcore outputs is_hardcore=0 on non-completed runs in SpeedRunIGT
+        hardcore_filter = "any"
+        reasons.append("HHH Mod 検出 → 混在/両方（未完走の is_hardcore=0 取り込み対応）")
+    elif has_other_hc_mod:
+        hardcore_filter = "only"
+        reasons.append("Hardcore Mod 検出 → ハードコアのみ")
+    else:
+        hardcore_filter = "exclude"
+
+    uses_seedqueue: bool | None = has_seedqueue if mods_dir.is_dir() else None
+    if uses_seedqueue is True:
+        reasons.append("SeedQueue あり")
+    elif uses_seedqueue is False:
+        reasons.append("SeedQueue なし")
+
+    return {
+        "detected": True,
+        "mc_version": mc_version,
+        "run_type": run_type,
+        "world_prefix": world_prefix,
+        "hardcore_filter": hardcore_filter,
+        "uses_seedqueue": uses_seedqueue,
+        "keep_overworld_runs": keep_overworld_runs,
+        "reasons": reasons,
+    }
+
+
 def inspect_category_paths(cat: CategoryConfig) -> dict[str, Any]:
     """Inspect whether configured directories for a category exist on disk."""
     pb_path = cat.pb_archive_path
@@ -286,4 +413,5 @@ def inspect_category_paths(cat: CategoryConfig) -> dict[str, Any]:
             "path": str(pb_path) if pb_path else None,
             "exists": pb_path.is_dir() if pb_path else False,
         },
+        "detected": detect_instance_settings(cat.instance_path),
     }

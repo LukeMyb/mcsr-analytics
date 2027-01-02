@@ -549,12 +549,12 @@ def test_activity_pb_fallback_without_archive_and_merge_dedup(tmp_path: Path) ->
     with gzip.open(inst / "logs" / "2026-12-25-1.log.gz", "wt", encoding="utf-8") as f:
         f.write(
             '[22:00:00] [Render thread/INFO]: Creating "Random Speedrun #1836"\n'
-            "[22:00:05] [Server thread #1/INFO]: TestPlayer joined the game\n"
+            "[22:00:05] [Server thread #1836/INFO]: TestPlayer joined the game\n"
         )
     with gzip.open(inst / "logs" / "2026-12-26-1.log.gz", "wt", encoding="utf-8") as f:
         f.write(
             '[01:00:00] [Render thread/INFO]: Creating "Random Speedrun #2419"\n'
-            "[01:00:05] [Server thread #1/INFO]: TestPlayer joined the game\n"
+            "[01:00:05] [Server thread #2419/INFO]: TestPlayer joined the game\n"
         )
 
     (records_dir / "w1836.json").write_text(
@@ -636,4 +636,138 @@ def test_activity_pb_fallback_without_archive_and_merge_dedup(tmp_path: Path) ->
     assert [(p["date"], p["time_label"], p["source"]) for p in act3["pbs"]] == [
         ("2026-12-20", "20:00", "archive"),
         ("2026-12-25", "1:24:39", "archive"),
+    ]
+
+
+def test_cross_category_exclusive_ownership_prevents_contamination(
+    tmp_path: Path,
+) -> None:
+    rsg_inst = tmp_path / "instances" / "rsg2" / ".minecraft"
+    hhh_inst = tmp_path / "instances" / "hhh2" / ".minecraft"
+    records_dir = tmp_path / "records"
+    (rsg_inst / "logs").mkdir(parents=True)
+    (hhh_inst / "logs").mkdir(parents=True)
+    records_dir.mkdir(parents=True)
+
+    # RSG 1.15.2: plays & clears #4517 on 2026-12-28; also joins & instant-resets #3793 on 2026-12-26 (no nether)
+    with gzip.open(rsg_inst / "logs" / "2026-12-26-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(
+            '[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #3793"\n'
+            "[10:00:02] [Server thread #3793/INFO]: TestPlayer joined the game\n"
+        )
+    with gzip.open(rsg_inst / "logs" / "2026-12-28-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(
+            '[22:40:00] [Render thread/INFO]: Creating "Random Speedrun #4517"\n'
+            "[22:40:05] [Server thread #4517/INFO]: TestPlayer joined the game\n"
+            "[22:52:00] [Server thread #4517/INFO]: TestPlayer has made the advancement [We Need to Go Deeper]\n"
+            "[23:12:47] [Server thread #4517/INFO]: TestPlayer has made the advancement [Free the End]\n"
+        )
+
+    # HHH 1.15.2: unjoined #4517 on 2026-12-26, deep run #3793 on 2026-12-26, clear #8604 on 2026-12-28
+    with gzip.open(hhh_inst / "logs" / "2026-12-26-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(
+            '[15:00:00] [Render thread/INFO]: Creating "Random Speedrun #3793"\n'
+            "[15:00:05] [Server thread #3793/INFO]: TestPlayer joined the game\n"
+            "[15:08:00] [Server thread #3793/INFO]: TestPlayer has made the advancement [We Need to Go Deeper]\n"
+            "[15:43:00] [Server thread #3793/INFO]: TestPlayer has made the advancement [The End?]\n"
+            '[16:00:00] [Render thread/INFO]: Creating "Random Speedrun #4517"\n'
+        )
+    with gzip.open(hhh_inst / "logs" / "2026-12-28-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(
+            '[18:00:00] [Render thread/INFO]: Creating "Random Speedrun #8604"\n'
+            "[18:00:05] [Server thread #8604/INFO]: TestPlayer joined the game\n"
+            "[18:30:00] [Server thread #8604/INFO]: TestPlayer has made the advancement [We Need to Go Deeper]\n"
+        )
+
+    # Global records:
+    # - #4517 (RSG clear, is_hardcore=0, 2026-12-28)
+    # - #3793 (HHH non-completed run, is_hardcore=0 as produced by half-heart-hardcore, 2026-12-26)
+    # - #8604 (HHH clear, is_hardcore=1, 2026-12-28)
+    (records_dir / "rsg_4517.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #4517",
+            date_iso="2026-12-28",
+            mc_version="1.15.2",
+            is_hardcore=False,
+            is_completed=True,
+            final_igt_ms=1_962_140,
+            timelines=[{"name": "enter_nether", "igt": 720_000}],
+        ),
+        encoding="utf-8",
+    )
+    (records_dir / "hhh_3793.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #3793",
+            date_iso="2026-12-26",
+            mc_version="1.15.2",
+            is_hardcore=False,
+            is_completed=False,
+            final_igt_ms=2_686_000,
+            timelines=[
+                {"name": "enter_nether", "igt": 480_000},
+                {"name": "enter_end", "igt": 2_580_000},
+            ],
+        ),
+        encoding="utf-8",
+    )
+    (records_dir / "hhh_8604.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #8604",
+            date_iso="2026-12-28",
+            mc_version="1.15.2",
+            is_hardcore=True,
+            is_completed=True,
+            final_igt_ms=3_693_690,
+            timelines=[{"name": "enter_nether", "igt": 1_800_000}],
+        ),
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "data" / "cache.db"
+    rsg_cat = CategoryConfig(
+        id="rsg-1.15.2",
+        label="RSG(1.15.2)",
+        instance_dir=str(rsg_inst),
+        mc_version="1.15.2",
+        hardcore_filter="exclude",
+        records_filter_mode="log_matched",
+    )
+    # Even if user misconfigures hhh-1.15.2 with hardcore_filter="exclude", RSG #4517 must NOT leak in
+    hhh_misconfigured = CategoryConfig(
+        id="hhh-1.15.2",
+        label="HHH(1.15.2)",
+        instance_dir=str(hhh_inst),
+        mc_version="1.15.2",
+        hardcore_filter="exclude",
+        records_filter_mode="log_matched",
+    )
+    cfg1 = McsrConfig(
+        app=AppSettings(
+            player_name="TestPlayer",
+            global_records_dir=str(records_dir),
+            db_path=str(db_path),
+        ),
+        categories=[rsg_cat, hhh_misconfigured],
+    )
+    sync_categories(cfg1)
+    with get_connection(db_path) as conn:
+        rsg_runs1 = get_runs_report(conn, rsg_cat)["runs"]
+        hhh_runs1 = get_runs_report(conn, hhh_misconfigured)["runs"]
+    # RSG gets ONLY #4517 (not HHH's #3793 even though RSG also touched #3793 on same day)
+    assert [r["world_num"] for r in rsg_runs1] == [4517]
+    # HHH does NOT get RSG's #4517 clear!
+    assert 4517 not in [r["world_num"] for r in hhh_runs1]
+
+    # With recommended hardcore_filter="any" for HHH Mod, HHH gets both #3793 (record_json) and #8604 (clear)
+    # while RSG still gets only #4517.
+    hhh_any = hhh_misconfigured.model_copy(update={"hardcore_filter": "any"})
+    cfg2 = McsrConfig(app=cfg1.app, categories=[rsg_cat, hhh_any])
+    sync_categories(cfg2)
+    with get_connection(db_path) as conn:
+        rsg_runs2 = get_runs_report(conn, rsg_cat)["runs"]
+        hhh_runs2 = get_runs_report(conn, hhh_any)["runs"]
+    assert [(r["world_num"], r["source"]) for r in rsg_runs2] == [(4517, "record_json")]
+    assert [(r["world_num"], r["status"], r["source"]) for r in hhh_runs2] == [
+        (3793, "reset", "record_json"),
+        (8604, "clear", "record_json"),
     ]

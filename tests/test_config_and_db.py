@@ -135,6 +135,58 @@ def test_inspect_category_paths(tmp_path: Path) -> None:
     assert info["pb_archive_dir"]["exists"] is True
 
 
+def test_detect_instance_settings_variants(tmp_path: Path) -> None:
+    import json
+
+    from mcsr_analytics.config import detect_instance_settings
+
+    # 1. MCSRLauncher HHH 1.15.2 with half-heart-hardcore + seedqueue
+    hhh_root = tmp_path / "hhh2"
+    hhh_mc = hhh_root / ".minecraft"
+    (hhh_mc / "mods").mkdir(parents=True)
+    (hhh_root / "instance.json").write_text(
+        json.dumps({"minecraftVersion": "1.15.2"}), encoding="utf-8"
+    )
+    (hhh_mc / "mods" / "half-heart-hardcore-1.0.0+1.3-1.20.jar").write_bytes(b"jar")
+    (hhh_mc / "mods" / "seedqueue-1.5.4+1.15.2.jar").write_bytes(b"jar")
+    det_hhh = detect_instance_settings(hhh_mc)
+    assert det_hhh["detected"] is True
+    assert det_hhh["mc_version"] == "1.15.2"
+    assert det_hhh["hardcore_filter"] == "any"
+    assert det_hhh["run_type"] == "random_seed"
+    assert det_hhh["world_prefix"] == "Random Speedrun"
+    assert det_hhh["uses_seedqueue"] is True
+
+    # 2. MultiMC standard Hardcore via atum.json gameMode=HARDCORE
+    hc_root = tmp_path / "hc"
+    hc_mc = hc_root / ".minecraft"
+    (hc_mc / "config" / "mcsr").mkdir(parents=True)
+    (hc_mc / "mods").mkdir(parents=True)
+    (hc_root / "mmc-pack.json").write_text(
+        json.dumps({"components": [{"uid": "net.minecraft", "version": "1.16.1"}]}),
+        encoding="utf-8",
+    )
+    (hc_mc / "config" / "mcsr" / "atum.json").write_text(
+        json.dumps({"gameMode": "HARDCORE", "seed": ""}), encoding="utf-8"
+    )
+    det_hc = detect_instance_settings(hc_mc)
+    assert det_hc["mc_version"] == "1.16.1"
+    assert det_hc["hardcore_filter"] == "only"
+    assert det_hc["uses_seedqueue"] is False
+
+    # 3. FSG instance without SeedQueue (MC version inferred from mod jar)
+    fsg_mc = tmp_path / "fsg" / ".minecraft"
+    (fsg_mc / "mods").mkdir(parents=True)
+    (fsg_mc / "mods" / "FSG-Mod-5.3.0+MC1.16.1.jar").write_bytes(b"jar")
+    det_fsg = detect_instance_settings(fsg_mc)
+    assert det_fsg["mc_version"] == "1.16.1"
+    assert det_fsg["run_type"] == "set_seed"
+    assert det_fsg["world_prefix"] == "Set Speedrun"
+    assert det_fsg["keep_overworld_runs"] is True
+    assert det_fsg["hardcore_filter"] == "exclude"
+    assert det_fsg["uses_seedqueue"] is False
+
+
 def test_db_init_and_purge_category(tmp_path: Path) -> None:
     db_path = tmp_path / "data" / "cache.db"
     init_db(db_path)

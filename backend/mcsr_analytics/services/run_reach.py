@@ -25,35 +25,57 @@ from mcsr_analytics.parsers.records import (
 from mcsr_analytics.services.pb_choke import detect_pb_chokes
 
 
-def _load_category_wid_dates(
+def _load_category_world_evidence(
     conn: sqlite3.Connection, category_id: str
-) -> tuple[dict[int, set[str]], int]:
-    """Build world_num -> set(YYYY-MM-DD) from cached log + hermes events."""
-    wid_dates: dict[int, set[str]] = defaultdict(set)
+) -> dict[str, Any]:
+    """Load world-level ownership evidence for a category from SQLite."""
+    joined_dates: dict[int, set[str]] = defaultdict(set)
     max_wid = 0
 
     for row in conn.execute(
-        "SELECT world_num, created_date, played_date FROM log_world_events "
+        "SELECT world_num, created_date, played_date, joined FROM log_world_events "
         "WHERE category_id = ?",
         (category_id,),
     ):
         w = int(row["world_num"])
         max_wid = max(max_wid, w)
-        if row["created_date"]:
-            wid_dates[w].add(str(row["created_date"]))
-        if row["played_date"]:
-            wid_dates[w].add(str(row["played_date"]))
+        if int(row["joined"] or 0) == 1:
+            if row["created_date"]:
+                joined_dates[w].add(str(row["created_date"]))
+            if row["played_date"]:
+                joined_dates[w].add(str(row["played_date"]))
 
     for row in conn.execute(
-        "SELECT world_num, event_date FROM hermes_world_events WHERE category_id = ?",
+        "SELECT world_num, event_date, entered FROM hermes_world_events WHERE category_id = ?",
         (category_id,),
     ):
         w = int(row["world_num"])
         max_wid = max(max_wid, w)
-        if row["event_date"]:
-            wid_dates[w].add(str(row["event_date"]))
+        if int(row["entered"] or 0) == 1 and row["event_date"]:
+            joined_dates[w].add(str(row["event_date"]))
 
-    return wid_dates, max_wid
+    log_runs = _load_merged_log_runs(conn, category_id)
+    for w, lr in log_runs.items():
+        max_wid = max(max_wid, w)
+        r_date = str(lr.get("date") or "")[:10]
+        if r_date:
+            joined_dates[w].add(r_date)
+
+    save_dates: dict[int, set[str]] = defaultdict(set)
+    for row in conn.execute(
+        "SELECT world_num, date_only FROM save_runs WHERE category_id = ?",
+        (category_id,),
+    ):
+        w = int(row["world_num"])
+        max_wid = max(max_wid, w)
+        save_dates[w].add(str(row["date_only"] or ""))
+
+    return {
+        "joined_dates": joined_dates,
+        "log_runs": log_runs,
+        "save_dates": save_dates,
+        "max_wid": max_wid,
+    }
 
 
 def _load_merged_log_runs(
@@ -101,32 +123,163 @@ def _load_merged_log_runs(
     return merged
 
 
-def _matches_record_ownership(
-    wnum: int,
-    date_only: str,
+def _min_day_diff(date_only: str, candidates: set[str]) -> int | None:
+    if not date_only or not candidates:
+        return None
+    try:
+        d_rec = date.fromisoformat(date_only)
+    except ValueError:
+        return None
+    best: int | None = None
+    for cand in candidates:
+        if not cand:
+            continue
+        try:
+            diff = abs((d_rec - date.fromisoformat(cand)).days)
+        except ValueError:
+            continue
+        if best is None or diff < best:
+            best = diff
+    return best
+
+
+def _score_log_run_time_proximity(
+    date_ms: int, duration_sec: float, lr: dict[str, Any]
+) -> int:
+    """Return a proximity bonus (0..3) comparing record timestamp against log_run timestamps."""
+    if not date_ms:
+        return 0
+    dt = datetime.fromtimestamp(date_ms / 1000.0)
+    rec_end_sec = dt.hour * 3600 + dt.minute * 60 + dt.second
+    rec_start_sec = (rec_end_sec - round(duration_sec)) % 86400
+    join_ts = int(lr.get("join_ts") or 0)
+    last_ts = int(lr.get("last_ts") or 0)
+
+    def circ_diff(a: int, b: int) -> int:
+        d = abs(a - b)
+        return min(d, 86400 - d)
+
+    end_delta = circ_diff(rec_end_sec, last_ts) if last_ts else 86400
+    start_delta = circ_diff(rec_start_sec, join_ts) if join_ts else 86400
+    best = min(end_delta, start_delta)
+    if best <= 600:
+        return 3
+    if best <= 3600:
+        return 2
+    if best <= 7200:
+        return 1
+    return 0
+
+
+def _score_record_ownership(
+    rec: dict[str, Any],
     category: CategoryConfig,
-    wid_dates: dict[int, set[str]],
-) -> bool:
+    evidence: dict[str, Any],
+) -> tuple[int, int, int, int, int] | None:
+    """Score how strongly a global SpeedRunIGT record belongs to ``category``.
+
+    Returns a comparable tuple ``(tier, date_bonus, time_bonus, split_overlap, hc_exact)``
+    or ``None`` if the record cannot physically belong to this category.
+    """
+    if rec["world_prefix"] != category.world_prefix:
+        return None
+    if category.mc_version and rec.get("mc_version") != category.mc_version:
+        return None
+    rt = rec.get("run_type") or ""
+    if category.run_type != "any" and rt and rt != category.run_type:
+        return None
+    min_size = 1500 if category.keep_overworld_runs else 2500
+    if int(rec.get("size") or 0) < min_size:
+        return None
+
+    is_hc = bool(rec.get("is_hardcore"))
+    # Normal-only categories never own hardcore records
+    if category.hardcore_filter == "exclude" and is_hc:
+        return None
+    hc_exact = (
+        1
+        if (
+            category.hardcore_filter == "any"
+            or (category.hardcore_filter == "only" and is_hc)
+            or (category.hardcore_filter == "exclude" and not is_hc)
+        )
+        else 0
+    )
+
+    wnum = int(rec["world_num"])
+    date_only = str(rec.get("date_only") or "")
+
+    # Tier 5: Direct presence in this instance's saves/ (save_runs)
+    save_dates: dict[int, set[str]] = evidence["save_dates"]
+    if wnum in save_dates:
+        s_diff = _min_day_diff(date_only, save_dates[wnum])
+        if s_diff is None or s_diff <= 1:
+            return (5, 2 if s_diff == 0 else 1, 3, 0, hc_exact)
+
+    # Tier 4: Played world with parsed log_runs entry within +-1 day (midnight rollover)
+    log_runs: dict[int, dict[str, Any]] = evidence["log_runs"]
+    lr = log_runs.get(wnum)
+    if lr is not None and date_only:
+        lr_date = str(lr.get("date") or "")[:10]
+        lr_diff = _min_day_diff(date_only, {lr_date} if lr_date else set())
+        if lr_diff is not None and lr_diff <= 1:
+            date_bonus = 2 if lr_diff == 0 else 1
+            time_bonus = _score_log_run_time_proximity(
+                int(rec.get("date_ms") or 0),
+                float(rec.get("duration_sec") or 0.0),
+                lr,
+            )
+            rec_splits = set((rec.get("splits") or {}).keys())
+            lr_splits = set((lr.get("splits") or {}).keys())
+            split_overlap = len(rec_splits & lr_splits)
+            return (4, date_bonus, time_bonus, split_overlap, hc_exact)
+
+    # Tier 3: Joined/entered world in logs or hermes within +-1 day
+    joined_dates: dict[int, set[str]] = evidence["joined_dates"]
+    if wnum in joined_dates and date_only:
+        j_diff = _min_day_diff(date_only, joined_dates[wnum])
+        if j_diff is not None and j_diff <= 1:
+            date_bonus = 2 if j_diff == 0 else 1
+            return (3, date_bonus, 0, 0, hc_exact)
+
+    # Non-log fallback modes only claim records matching their hardcore filter
+    if hc_exact == 0:
+        return None
+
     mode = category.records_filter_mode
-    if mode == "prefix_only":
-        return True
-    if not date_only:
-        return False
     if (
         mode == "log_matched_with_legacy"
         and category.legacy_before_date
+        and date_only
         and date_only < category.legacy_before_date
     ):
-        return True
-    if wnum not in wid_dates:
-        return False
-    try:
-        d_rec = date.fromisoformat(date_only)
-        return any(
-            abs((d_rec - date.fromisoformat(ld)).days) <= 2 for ld in wid_dates[wnum]
-        )
-    except ValueError:
-        return False
+        return (2, 0, 0, 0, hc_exact)
+
+    if mode == "prefix_only":
+        return (1, 0, 0, 0, hc_exact)
+
+    return None
+
+
+def _is_record_owned_by_category(
+    rec: dict[str, Any],
+    target: CategoryConfig,
+    all_categories: list[CategoryConfig],
+    evidence_by_cat: dict[str, dict[str, Any]],
+) -> bool:
+    """Assign each global record exclusively to the single highest-scoring category."""
+    best_cat_id: str | None = None
+    best_score: tuple[int, int, int, int, int] | None = None
+
+    for cat in all_categories:
+        score = _score_record_ownership(rec, cat, evidence_by_cat[cat.id])
+        if score is None:
+            continue
+        if best_score is None or score > best_score:
+            best_score = score
+            best_cat_id = cat.id
+
+    return best_cat_id == target.id
 
 
 def _record_row_to_run(rec: dict[str, Any], source: str) -> dict[str, Any]:
@@ -151,20 +304,33 @@ def _record_row_to_run(rec: dict[str, Any], source: str) -> dict[str, Any]:
 
 
 def rebuild_category_runs(
-    conn: sqlite3.Connection, category: CategoryConfig
+    conn: sqlite3.Connection,
+    category: CategoryConfig,
+    all_categories: list[CategoryConfig] | None = None,
 ) -> dict[str, Any]:
     """Recompute materialized category_runs from global_records, saves, and log_runs."""
     cat_id = category.id
-    wid_dates, max_log_wid = _load_category_wid_dates(conn, cat_id)
-    log_runs = _load_merged_log_runs(conn, cat_id)
+    # 0. Sync live saves first so save_runs evidence is fresh for ownership arbitration
+    save_runs, max_save_w = sync_category_saves(conn, category)
     atum_attempts = read_atum_attempts(category)
+
+    peer_categories = list(all_categories) if all_categories else [category]
+    if all(c.id != cat_id for c in peer_categories):
+        peer_categories.append(category)
+
+    evidence_by_cat = {
+        c.id: _load_category_world_evidence(conn, c.id) for c in peer_categories
+    }
+    target_evidence = evidence_by_cat[cat_id]
+    max_log_wid = int(target_evidence["max_wid"])
+    log_runs: dict[int, dict[str, Any]] = target_evidence["log_runs"]
 
     runs_by_w: dict[int, dict[str, Any]] = {}
 
-    # 1. Pull matching global SpeedRunIGT records from SQLite index
+    # 1. Pull matching global SpeedRunIGT records exclusively owned by this category
     min_size = 1500 if category.keep_overworld_runs else 2500
     g_rows = conn.execute(
-        "SELECT size, world_name, world_num, mc_version, is_hardcore, run_type, "
+        "SELECT size, world_name, world_prefix, world_num, mc_version, is_hardcore, run_type, "
         "date_ms, date_only, is_completed, duration_sec, furthest, splits_json, "
         "deaths, rods_collected "
         "FROM global_records WHERE valid = 1 AND world_prefix = ?",
@@ -184,7 +350,9 @@ def rebuild_category_runs(
             else date_only
         )
         rec = {
+            "size": int(r["size"]),
             "world_name": str(r["world_name"]),
+            "world_prefix": str(r["world_prefix"]),
             "world_num": wnum,
             "mc_version": str(r["mc_version"] or ""),
             "is_hardcore": int(r["is_hardcore"] or 0),
@@ -201,7 +369,9 @@ def rebuild_category_runs(
         }
         if not matches_category_record_filters(rec, category):
             continue
-        if not _matches_record_ownership(wnum, date_only, category, wid_dates):
+        if not _is_record_owned_by_category(
+            rec, category, peer_categories, evidence_by_cat
+        ):
             continue
 
         candidate = _record_row_to_run(rec, "record_json")
@@ -217,7 +387,6 @@ def rebuild_category_runs(
             runs_by_w[wnum] = candidate
 
     # 2. Overlay live + archived saves/<world_prefix> #N/ (persisted in save_runs)
-    save_runs, max_save_w = sync_category_saves(conn, category)
     for wnum, srec in save_runs.items():
         candidate = _record_row_to_run(srec, "save")
         existing = runs_by_w.get(wnum)

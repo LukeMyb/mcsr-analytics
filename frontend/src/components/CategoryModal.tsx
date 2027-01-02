@@ -20,6 +20,7 @@ import type {
   Category,
   CategoryInput,
   CategoryPaths,
+  DetectedInstanceSettings,
   HardcoreFilter,
   RecordsFilterMode,
   RunType,
@@ -94,11 +95,13 @@ export function CategoryModal({
   const [saving, setSaving] = useState(false);
   const [validating, setValidating] = useState(false);
   const [pathCheck, setPathCheck] = useState<CategoryPaths | null>(null);
+  const [autoApplied, setAutoApplied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
+    setAutoApplied(false);
     if (categories.length > 0) {
       setEditingId(categories[0].id);
       setForm(toInput(categories[0]));
@@ -127,6 +130,7 @@ export function CategoryModal({
     setEditingId(cat.id);
     setForm(toInput(cat));
     setPathCheck(cat.paths);
+    setAutoApplied(false);
     setErrorMsg(null);
   };
 
@@ -134,7 +138,27 @@ export function CategoryModal({
     setEditingId(null);
     setForm(EMPTY_FORM);
     setPathCheck(null);
+    setAutoApplied(false);
     setErrorMsg(null);
+  };
+
+  const applyDetected = (det: DetectedInstanceSettings) => {
+    setForm((prev) => ({
+      ...prev,
+      mc_version: det.mc_version !== undefined ? det.mc_version : prev.mc_version,
+      run_type: det.run_type ?? prev.run_type,
+      world_prefix: det.world_prefix ?? prev.world_prefix,
+      hardcore_filter: det.hardcore_filter ?? prev.hardcore_filter,
+      uses_seedqueue:
+        det.uses_seedqueue !== undefined && det.uses_seedqueue !== null
+          ? det.uses_seedqueue
+          : prev.uses_seedqueue,
+      keep_overworld_runs:
+        det.keep_overworld_runs !== undefined
+          ? det.keep_overworld_runs
+          : prev.keep_overworld_runs,
+    }));
+    setAutoApplied(true);
   };
 
   const handleCheckPaths = async () => {
@@ -153,9 +177,13 @@ export function CategoryModal({
     }
     setValidating(true);
     setErrorMsg(null);
+    setAutoApplied(false);
     try {
       const res = await validateCategoryPaths(cleanedInst, cleanedPb);
       setPathCheck(res);
+      if (isNew && res.detected?.detected) {
+        applyDetected(res.detected);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "パス確認に失敗しました");
     } finally {
@@ -382,66 +410,99 @@ export function CategoryModal({
                     className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-sky-200 disabled:opacity-50"
                   >
                     <FolderSearch className="h-3.5 w-3.5" />
-                    {validating ? "確認中..." : "パス確認"}
+                    {validating ? "確認中..." : "パス確認・自動検出"}
                   </button>
                 </div>
 
                 {pathCheck && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-                    <span
-                      className={`rounded px-2 py-0.5 ring-1 ${
-                        pathCheck.instance_dir.exists
-                          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
-                          : "bg-rose-500/15 text-rose-300 ring-rose-500/30"
-                      }`}
-                    >
-                      instance: {pathCheck.instance_dir.exists ? "OK" : "なし"}
-                    </span>
-                    <span
-                      className={`rounded px-2 py-0.5 ring-1 ${
-                        pathCheck.logs_dir.exists
-                          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
-                          : "bg-rose-500/15 text-rose-300 ring-rose-500/30"
-                      }`}
-                    >
-                      logs:{" "}
-                      {pathCheck.logs_dir.exists
-                        ? `${pathCheck.logs_dir.file_count ?? 0}件`
-                        : "なし"}
-                    </span>
-                    <span
-                      className={`rounded px-2 py-0.5 ring-1 ${
-                        pathCheck.saves_dir.exists
-                          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
-                          : "bg-slate-800 text-slate-400 ring-slate-700"
-                      }`}
-                    >
-                      saves: {pathCheck.saves_dir.exists ? "OK" : "なし"}
-                    </span>
-                    <span
-                      className={`rounded px-2 py-0.5 ring-1 ${
-                        pathCheck.hermes_dir.exists
-                          ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
-                          : "bg-slate-800 text-slate-400 ring-slate-700"
-                      }`}
-                    >
-                      hermes:{" "}
-                      {pathCheck.hermes_dir.exists
-                        ? `${pathCheck.hermes_dir.file_count ?? 0}件`
-                        : "なし"}
-                    </span>
-                    {pathCheck.pb_archive_dir.path && (
+                  <div className="mt-2 space-y-2">
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
                       <span
                         className={`rounded px-2 py-0.5 ring-1 ${
-                          pathCheck.pb_archive_dir.exists
+                          pathCheck.instance_dir.exists
                             ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
-                            : "bg-amber-500/15 text-amber-300 ring-amber-500/30"
+                            : "bg-rose-500/15 text-rose-300 ring-rose-500/30"
                         }`}
                       >
-                        PBアーカイブ:{" "}
-                        {pathCheck.pb_archive_dir.exists ? "OK" : "なし"}
+                        instance: {pathCheck.instance_dir.exists ? "OK" : "なし"}
                       </span>
-                    )}
+                      <span
+                        className={`rounded px-2 py-0.5 ring-1 ${
+                          pathCheck.logs_dir.exists
+                            ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                            : "bg-rose-500/15 text-rose-300 ring-rose-500/30"
+                        }`}
+                      >
+                        logs:{" "}
+                        {pathCheck.logs_dir.exists
+                          ? `${pathCheck.logs_dir.file_count ?? 0}件`
+                          : "なし"}
+                      </span>
+                      <span
+                        className={`rounded px-2 py-0.5 ring-1 ${
+                          pathCheck.saves_dir.exists
+                            ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                            : "bg-slate-800 text-slate-400 ring-slate-700"
+                        }`}
+                      >
+                        saves: {pathCheck.saves_dir.exists ? "OK" : "なし"}
+                      </span>
+                      <span
+                        className={`rounded px-2 py-0.5 ring-1 ${
+                          pathCheck.hermes_dir.exists
+                            ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                            : "bg-slate-800 text-slate-400 ring-slate-700"
+                        }`}
+                      >
+                        hermes:{" "}
+                        {pathCheck.hermes_dir.exists
+                          ? `${pathCheck.hermes_dir.file_count ?? 0}件`
+                          : "なし"}
+                      </span>
+                      {pathCheck.pb_archive_dir.path && (
+                        <span
+                          className={`rounded px-2 py-0.5 ring-1 ${
+                            pathCheck.pb_archive_dir.exists
+                              ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30"
+                              : "bg-amber-500/15 text-amber-300 ring-amber-500/30"
+                          }`}
+                        >
+                          PBアーカイブ:{" "}
+                          {pathCheck.pb_archive_dir.exists ? "OK" : "なし"}
+                        </span>
+                      )}
+                    </div>
+
+                    {pathCheck.detected?.detected &&
+                      pathCheck.detected.reasons.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-200">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-sky-300">
+                              {autoApplied ? "自動検出を適用:" : "自動検出:"}
+                            </span>
+                            {pathCheck.detected.reasons.map((reason) => (
+                              <span
+                                key={reason}
+                                className="rounded bg-sky-950/70 px-1.5 py-0.5 text-[10px] text-sky-200 ring-1 ring-sky-500/30"
+                              >
+                                {reason}
+                              </span>
+                            ))}
+                          </div>
+                          {!autoApplied && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                pathCheck.detected &&
+                                applyDetected(pathCheck.detected)
+                              }
+                              className="shrink-0 rounded border border-sky-400/50 bg-sky-500/20 px-2 py-0.5 text-[10px] font-semibold text-sky-100 transition hover:bg-sky-500/30"
+                            >
+                              検出設定を適用
+                            </button>
+                          )}
+                        </div>
+                      )}
                   </div>
                 )}
               </div>
