@@ -9,6 +9,7 @@ import {
   Target,
 } from "lucide-react";
 import type { Category } from "../api/types";
+import { CategoryCombobox } from "./CategoryCombobox";
 
 export type ActiveTab = "activity" | "run_reach" | "target_splits";
 
@@ -63,7 +64,9 @@ export function Header({
             </h1>
             {activeCat ? (
               <div className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[11px] tabular-nums">
-                <span className="font-semibold text-slate-200">{activeCat.label}</span>
+                <span className="max-w-[140px] truncate font-semibold text-slate-200">
+                  {activeCat.label}
+                </span>
                 {currentPbLabel && (
                   <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
                     PB {currentPbLabel}
@@ -83,30 +86,13 @@ export function Header({
           </div>
         </div>
 
-        {/* 左中: カテゴリ切替 + カテゴリ管理 */}
+        {/* 左中: カテゴリ切替コンボボックス + カテゴリ管理 */}
         <div className="order-3 flex w-full items-center gap-1.5 sm:w-auto lg:order-2">
-          <div className="no-scrollbar inline-flex max-w-full flex-1 items-center gap-0.5 overflow-x-auto rounded-lg bg-slate-900 p-0.5 ring-1 ring-slate-800 sm:flex-initial sm:p-1">
-            {categories.map((cat) => {
-              const active = cat.id === selectedCategoryId;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => onSelectCategory(cat.id)}
-                  className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition sm:px-3 ${
-                    active
-                      ? "bg-slate-800 text-slate-100 ring-1 ring-slate-600/80 shadow-sm"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  <span>{cat.label}</span>
-                </button>
-              );
-            })}
-            {categories.length === 0 && (
-              <span className="px-2.5 py-1 text-xs text-slate-500">カテゴリ未登録</span>
-            )}
-          </div>
+          <CategoryCombobox
+            categories={categories}
+            selectedCategoryId={selectedCategoryId}
+            onSelect={onSelectCategory}
+          />
 
           <button
             type="button"
@@ -174,8 +160,8 @@ export function Header({
             <span className="hidden sm:inline">エクスポート</span>
           </button>
 
-          <div className="hidden text-right text-[11px] leading-tight text-slate-400 xl:block">
-            <div className="whitespace-nowrap">
+          <div className="hidden max-w-[180px] text-right text-[11px] leading-tight text-slate-400 xl:block">
+            <div className="truncate">
               最終同期{activeCat ? ` (${activeCat.label})` : ""}
             </div>
             <div className="whitespace-nowrap tabular-nums text-slate-300">
