@@ -10,6 +10,7 @@ from typing import Any
 from mcsr_analytics.config import CategoryConfig
 from mcsr_analytics.parsers.logs import _sort_key_filename
 from mcsr_analytics.parsers.pb_archives import scan_pb_archives
+from mcsr_analytics.services.pb_choke import detect_pb_chokes
 
 
 def rebuild_category_activity(
@@ -203,6 +204,7 @@ def _aggregate_records(
                 "max_num": rec["max_num"],
                 "cumulative": rec["cumulative"],
                 "pbs": [],
+                "chokes": [],
             }
             buckets[key] = b
         b["end_date"] = rec["date"]
@@ -222,6 +224,7 @@ def _aggregate_records(
             )
         b["cumulative"] = rec["cumulative"]
         b["pbs"].extend(rec["pbs"])
+        b["chokes"].extend(rec["chokes"])
 
     return [buckets[k] for k in sorted(buckets.keys())]
 
@@ -289,7 +292,14 @@ def get_activity_report(
         for p in pb_rows
     ]
 
+    chokes_by_world, choke_thresholds = detect_pb_chokes(conn, cat_id)
+    pb_chokes: list[dict[str, Any]] = sorted(
+        chokes_by_world.values(),
+        key=lambda c: (c["date_only"] or "9999-99-99", c["world_num"]),
+    )
+
     pbs_by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    chokes_by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
     min_d = str(rows[0]["date"]) if rows else None
     max_d = str(rows[-1]["date"]) if rows else None
     for pb in pbs:
@@ -298,10 +308,18 @@ def get_activity_report(
         if in_range:
             pbs_by_date[pb["date"]].append(pb)
 
+    for choke in pb_chokes:
+        c_date = str(choke["date_only"] or "")
+        in_range = bool(min_d and max_d and c_date and min_d <= c_date <= max_d)
+        choke["in_log_range"] = in_range
+        if in_range:
+            chokes_by_date[c_date].append(choke)
+
     daily_records: list[dict[str, Any]] = []
     for r in rows:
         d_iso = str(r["date"])
         day_pbs = pbs_by_date.get(d_iso, [])
+        day_chokes = chokes_by_date.get(d_iso, [])
         daily_records.append(
             {
                 "date": d_iso,
@@ -323,6 +341,26 @@ def get_activity_report(
                         "dir_name": p["dir_name"],
                     }
                     for p in day_pbs
+                ],
+                "chokes": [
+                    {
+                        "world_num": c["world_num"],
+                        "stage": c["stage"],
+                        "stage_label": c["stage_label"],
+                        "stage_short": c["stage_short"],
+                        "split_sec": c["split_sec"],
+                        "split_label": c["split_label"],
+                        "pb_at_time_sec": c["pb_at_time_sec"],
+                        "pb_at_time_label": c["pb_at_time_label"],
+                        "remaining_sec": c["remaining_sec"],
+                        "remaining_label": c["remaining_label"],
+                        "duration_sec": c["duration_sec"],
+                        "duration_label": c["duration_label"],
+                        "status": c["status"],
+                        "outcome_short": c["outcome_short"],
+                        "death_msg": c["death_msg"],
+                    }
+                    for c in day_chokes
                 ],
             }
         )
@@ -369,6 +407,8 @@ def get_activity_report(
             "hermes_complemented": hermes_comp,
             "pb_total_count": len(pbs),
             "pb_in_range_count": sum(1 for p in pbs if p["in_log_range"]),
+            "pb_choke_total_count": len(pb_chokes),
+            "pb_choke_in_range_count": sum(1 for c in pb_chokes if c["in_log_range"]),
             "current_pb": best_pb,
             "last_synced_at": str(sync_row["last_synced_at"]) if sync_row and sync_row["last_synced_at"] else None,
             "log_files_count": int(sync_row["log_files_count"]) if sync_row else 0,
@@ -377,4 +417,6 @@ def get_activity_report(
         },
         "records": series,
         "pbs": pbs,
+        "pb_chokes": pb_chokes,
+        "pb_choke_thresholds": choke_thresholds,
     }

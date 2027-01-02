@@ -22,6 +22,7 @@ from mcsr_analytics.parsers.records import (
     read_atum_attempts,
     scan_live_saves,
 )
+from mcsr_analytics.services.pb_choke import detect_pb_chokes
 
 
 def _load_category_wid_dates(
@@ -400,11 +401,15 @@ def get_runs_report(
     stage_rank = {st: idx for idx, st in enumerate(STAGE_ORDER)}
     min_rank = stage_rank.get(min_stage, 0) if min_stage else 0
 
+    chokes_by_world, choke_thresholds = detect_pb_chokes(conn, cat_id)
+
     all_runs: list[dict[str, Any]] = []
     for r in rows:
+        wnum = int(r["world_num"])
         splits = json.loads(str(r["splits_json"]))
+        choke = chokes_by_world.get(wnum)
         run_obj = {
-            "world_num": int(r["world_num"]),
+            "world_num": wnum,
             "world_name": str(r["world_name"]),
             "date": str(r["date"]),
             "date_only": str(r["date_only"]),
@@ -418,6 +423,22 @@ def get_runs_report(
             "deaths": int(r["deaths"]),
             "rods_collected": int(r["rods_collected"]),
             "is_pb": bool(r["is_pb"]),
+            "is_pb_choke": choke is not None,
+            "pb_choke": (
+                {
+                    "stage": choke["stage"],
+                    "stage_label": choke["stage_label"],
+                    "stage_short": choke["stage_short"],
+                    "split_sec": choke["split_sec"],
+                    "split_label": choke["split_label"],
+                    "pb_at_time_sec": choke["pb_at_time_sec"],
+                    "pb_at_time_label": choke["pb_at_time_label"],
+                    "remaining_sec": choke["remaining_sec"],
+                    "remaining_label": choke["remaining_label"],
+                }
+                if choke is not None
+                else None
+            ),
             "source": str(r["source"]),
         }
         all_runs.append(run_obj)
@@ -455,6 +476,7 @@ def get_runs_report(
         else all_runs
     )
     pbs = [r for r in all_runs if r["is_pb"]]
+    pb_chokes = [r for r in all_runs if r["is_pb_choke"]]
 
     return {
         "category_id": cat_id,
@@ -469,5 +491,7 @@ def get_runs_report(
         ],
         "reach_stats": reach_stats,
         "pbs": pbs,
+        "pb_chokes": pb_chokes,
+        "pb_choke_thresholds": choke_thresholds,
         "runs": filtered_runs,
     }

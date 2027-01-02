@@ -15,6 +15,7 @@ interface ActivityViewProps {
   readonly rangeFilter: ActiveRangeFilter;
   readonly granularity: Granularity;
   readonly showPbMarkers: boolean;
+  readonly showPbChokeMarkers: boolean;
   readonly showDataZoom: boolean;
   readonly refreshNonce: number;
   readonly onCurrentPbResolved?: (pbLabel: string | null) => void;
@@ -46,6 +47,7 @@ export function ActivityView({
   rangeFilter,
   granularity,
   showPbMarkers,
+  showPbChokeMarkers,
   showDataZoom,
   refreshNonce,
   onCurrentPbResolved,
@@ -124,9 +126,11 @@ export function ActivityView({
 
     const pbMarkPoints: Record<string, unknown>[] = [];
     const pbMarkLines: Record<string, unknown>[] = [];
+    const pbIndices = new Set<number>();
     if (showPbMarkers) {
       records.forEach((r, idx) => {
         if (!r.pbs || r.pbs.length === 0) return;
+        pbIndices.add(idx);
         const best = r.pbs.reduce((a, b) => (b.time_sec < a.time_sec ? b : a));
         pbMarkPoints.push({
           name: `PB ${best.time_label}`,
@@ -161,6 +165,57 @@ export function ActivityView({
       });
     }
 
+    if (showPbChokeMarkers) {
+      records.forEach((r, idx) => {
+        const chokes = r.chokes ?? [];
+        if (chokes.length === 0) return;
+        const rep = chokes.reduce((best, cur) => {
+          if (cur.stage !== best.stage) {
+            return cur.stage === "end_in" ? cur : best;
+          }
+          return cur.remaining_sec > best.remaining_sec ? cur : best;
+        });
+        const labelText =
+          chokes.length > 1
+            ? `${rep.split_label} (+${chokes.length - 1})`
+            : rep.split_label;
+        const hasPbSameBar = pbIndices.has(idx);
+        pbMarkPoints.push({
+          name: `PB Choke ${rep.split_label}`,
+          coord: [idx, r.resets],
+          value: labelText,
+          symbol: "diamond",
+          symbolSize: 9,
+          symbolOffset: hasPbSameBar ? [0, -24] : [0, 0],
+          itemStyle: {
+            color: "#fb7185",
+            borderColor: "#881337",
+            borderWidth: 1.5,
+          },
+          label: {
+            show: true,
+            position: "top",
+            distance: 5,
+            color: "#fda4af",
+            fontSize: 10,
+            fontWeight: 700,
+            formatter: labelText,
+          },
+        });
+        if (!hasPbSameBar) {
+          pbMarkLines.push({
+            xAxis: idx,
+            lineStyle: {
+              color: "rgba(244, 63, 94, 0.35)",
+              type: "dashed",
+              width: 1,
+            },
+            label: { show: false },
+          });
+        }
+      });
+    }
+
     const series: Record<string, unknown>[] = [
       {
         name: "リセット数",
@@ -185,7 +240,7 @@ export function ActivityView({
       grid: {
         left: 56,
         right: 20,
-        top: 34,
+        top: 46,
         bottom: showDataZoom ? 66 : 36,
       },
       tooltip: {
@@ -239,6 +294,21 @@ export function ActivityView({
             );
           }
 
+          if (showPbChokeMarkers) {
+            for (const ch of rec.chokes ?? []) {
+              const outcomeText =
+                ch.status === "clear"
+                  ? `CLEAR ${ch.duration_label}`
+                  : `${ch.outcome_short} (${ch.duration_label})`;
+              rows.push(
+                `<div style="margin-top:6px;padding:4px 7px;border-radius:6px;background:rgba(244,63,94,0.15);border:1px solid rgba(244,63,94,0.4);color:#fda4af">` +
+                  `<div style="font-weight:700">✕ PB Choke: ${escapeHtml(ch.stage_label)} ${escapeHtml(ch.split_label)} <span style="font-weight:400;opacity:0.8">(#${fmtInt(ch.world_num)})</span></div>` +
+                  `<div style="margin-top:2px;font-size:11px;color:#fecdd3">当時PB ${escapeHtml(ch.pb_at_time_label)}（残り +${escapeHtml(ch.remaining_label)}）→ ${escapeHtml(outcomeText)}</div>` +
+                  `</div>`
+              );
+            }
+          }
+
           return rows.join("");
         },
       },
@@ -275,7 +345,14 @@ export function ActivityView({
         : [{ type: "inside" }],
       series,
     };
-  }, [records, granularity, category.color, showPbMarkers, showDataZoom]);
+  }, [
+    records,
+    granularity,
+    category.color,
+    showPbMarkers,
+    showPbChokeMarkers,
+    showDataZoom,
+  ]);
 
   const monthlyRecords = useMemo(
     () => [...(monthlyReport?.records ?? [])].reverse(),
@@ -407,6 +484,31 @@ export function ActivityView({
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
               マウスホイールで拡大縮小・ホバーで詳細表示
+              {showPbChokeMarkers && report?.pb_choke_thresholds && (
+                <span
+                  className="ml-2 text-rose-300/80 tabular-nums"
+                  title={
+                    report.pb_choke_thresholds.end_threshold_source ===
+                    "zero_cycle_median"
+                      ? `end in → clear ≤${report.pb_choke_thresholds.zero_cycle_max_sec}s の中央値 (N=${report.pb_choke_thresholds.zero_cycle_count}) と sh in → end in 中央値 (N=${report.pb_choke_thresholds.sh_to_end_count}) を使用`
+                      : report.pb_choke_thresholds.end_threshold_source ===
+                          "all_clear_median"
+                        ? `ゼロサイクル実績0件のため全完走 end in → clear の中央値 (N=${report.pb_choke_thresholds.all_end_clear_count}) と sh in → end in 中央値 (N=${report.pb_choke_thresholds.sh_to_end_count}) を使用`
+                        : "完走実績がないためデフォルト基準を使用"
+                  }
+                >
+                  / Choke基準(
+                  {report.pb_choke_thresholds.end_threshold_source ===
+                  "zero_cycle_median"
+                    ? "ゼロ中央値"
+                    : report.pb_choke_thresholds.end_threshold_source ===
+                        "all_clear_median"
+                      ? "全完走中央値"
+                      : "デフォルト"}
+                  ): End残り≥{report.pb_choke_thresholds.end_threshold_label}・SH残り≥
+                  {report.pb_choke_thresholds.sh_threshold_label}
+                </span>
+              )}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
@@ -425,6 +527,12 @@ export function ActivityView({
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
                 PB更新
+              </span>
+            )}
+            {showPbChokeMarkers && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rotate-45 rounded-[1px] bg-rose-400" />
+                PB Choke ({fmtInt(summary?.pb_choke_in_range_count ?? 0)})
               </span>
             )}
           </div>
@@ -518,7 +626,8 @@ export function ActivityView({
                     <th className="px-2 py-1.5 font-medium">リセット数</th>
                     <th className="px-2 py-1.5 text-right font-medium">実プレイ</th>
                     <th className="px-2 py-1.5 text-right font-medium">稼働日</th>
-                    <th className="py-1.5 pl-2 text-right font-medium">PB</th>
+                    <th className="px-2 py-1.5 text-right font-medium">PB</th>
+                    <th className="py-1.5 pl-2 text-right font-medium">Choke</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 tabular-nums">
@@ -527,6 +636,7 @@ export function ActivityView({
                       3,
                       Math.round((m.resets / maxMonthlyResets) * 100)
                     );
+                    const chokeCount = m.chokes?.length ?? 0;
                     return (
                       <tr key={m.date} className="hover:bg-slate-800/40">
                         <td className="whitespace-nowrap py-2 pr-2 font-medium text-slate-200">
@@ -554,10 +664,19 @@ export function ActivityView({
                         <td className="whitespace-nowrap px-2 py-2 text-right text-slate-400">
                           {m.active_days ?? "—"}日
                         </td>
-                        <td className="whitespace-nowrap py-2 pl-2 text-right">
+                        <td className="whitespace-nowrap px-2 py-2 text-right">
                           {m.pbs.length > 0 ? (
                             <span className="inline-block rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
                               {m.pbs.map((p) => p.time_label).join(", ")}
+                            </span>
+                          ) : (
+                            <span className="text-slate-600">—</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap py-2 pl-2 text-right">
+                          {chokeCount > 0 ? (
+                            <span className="inline-block rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300 ring-1 ring-rose-500/30">
+                              {chokeCount}件
                             </span>
                           ) : (
                             <span className="text-slate-600">—</span>

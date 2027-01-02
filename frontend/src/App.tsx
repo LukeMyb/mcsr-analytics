@@ -119,6 +119,11 @@ export function App() {
     true,
     isBoolean
   );
+  const [showPbChokeMarkers, setShowPbChokeMarkers] = useStoredState<boolean>(
+    "mcsr-analytics.showPbChokeMarkers",
+    true,
+    isBoolean
+  );
   const [showDataZoom, setShowDataZoom] = useStoredState<boolean>(
     "mcsr-analytics.showDataZoom",
     true,
@@ -446,6 +451,8 @@ export function App() {
             onChangeGranularity={setGranularity}
             showPbMarkers={showPbMarkers}
             onTogglePbMarkers={() => setShowPbMarkers((v) => !v)}
+            showPbChokeMarkers={showPbChokeMarkers}
+            onTogglePbChokeMarkers={() => setShowPbChokeMarkers((v) => !v)}
           />
         )}
 
@@ -472,6 +479,7 @@ export function App() {
             rangeFilter={activeRangeFilter}
             granularity={granularity}
             showPbMarkers={showPbMarkers}
+            showPbChokeMarkers={showPbChokeMarkers}
             showDataZoom={showDataZoom}
             refreshNonce={refreshNonce}
             onCurrentPbResolved={setCurrentPbLabel}
@@ -480,6 +488,8 @@ export function App() {
           <RunReachView
             category={selectedCategory}
             rangeFilter={activeRangeFilter}
+            showPbChokeMarkers={showPbChokeMarkers}
+            onTogglePbChokeMarkers={() => setShowPbChokeMarkers((v) => !v)}
             refreshNonce={refreshNonce}
             onCurrentPbResolved={setCurrentPbLabel}
           />

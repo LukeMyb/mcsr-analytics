@@ -64,6 +64,56 @@ export interface ActivityPbRecord extends ActivityPbMarker {
   in_log_range: boolean;
 }
 
+export type PbChokeStage = "end_in" | "sh_in";
+
+export type PbChokeEndThresholdSource =
+  | "zero_cycle_median"
+  | "all_clear_median"
+  | "default";
+
+export interface PbChokeThresholds {
+  zero_cycle_max_sec: number;
+  zero_cycle_count: number;
+  all_end_clear_count: number;
+  end_threshold_source: PbChokeEndThresholdSource;
+  zero_cycle_fallback: boolean;
+  end_threshold_sec: number;
+  end_threshold_label: string;
+  sh_to_end_median_sec: number;
+  sh_to_end_count: number;
+  sh_to_end_fallback: boolean;
+  sh_threshold_sec: number;
+  sh_threshold_label: string;
+}
+
+export interface RunPbChokeInfo {
+  stage: PbChokeStage;
+  stage_label: string;
+  stage_short: string;
+  split_sec: number;
+  split_label: string;
+  pb_at_time_sec: number;
+  pb_at_time_label: string;
+  remaining_sec: number;
+  remaining_label: string;
+}
+
+export interface ActivityPbChokeMarker extends RunPbChokeInfo {
+  world_num: number;
+  duration_sec: number;
+  duration_label: string;
+  status: "clear" | "death" | "reset";
+  outcome_short: string;
+  death_msg: string | null;
+}
+
+export interface ActivityPbChokeRecord extends ActivityPbChokeMarker {
+  world_name: string;
+  date: string;
+  date_only: string;
+  in_log_range: boolean;
+}
+
 export interface ActivityRecord {
   date: string;
   label: string;
@@ -79,6 +129,7 @@ export interface ActivityRecord {
   max_num: number | null;
   cumulative: number;
   pbs: ActivityPbMarker[];
+  chokes?: ActivityPbChokeMarker[];
 }
 
 export interface ActivitySummary {
@@ -97,6 +148,8 @@ export interface ActivitySummary {
   hermes_complemented: number;
   pb_total_count: number;
   pb_in_range_count: number;
+  pb_choke_total_count?: number;
+  pb_choke_in_range_count?: number;
   current_pb: ActivityPbRecord | null;
   last_synced_at: string | null;
   log_files_count: number;
@@ -111,6 +164,8 @@ export interface ActivityReport {
   summary: ActivitySummary;
   records: ActivityRecord[];
   pbs: ActivityPbRecord[];
+  pb_chokes?: ActivityPbChokeRecord[];
+  pb_choke_thresholds?: PbChokeThresholds;
 }
 
 export interface HealthResponse {
@@ -175,6 +230,8 @@ export interface RunItem {
   deaths: number;
   rods_collected: number;
   is_pb: boolean;
+  is_pb_choke?: boolean;
+  pb_choke?: RunPbChokeInfo | null;
   source: string;
 }
 
@@ -189,6 +246,8 @@ export interface RunsReport {
   stages: StageMeta[];
   reach_stats: ReachStatItem[];
   pbs: RunItem[];
+  pb_chokes?: RunItem[];
+  pb_choke_thresholds?: PbChokeThresholds;
   runs: RunItem[];
 }
 

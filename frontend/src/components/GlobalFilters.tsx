@@ -19,6 +19,8 @@ interface GlobalFiltersProps {
   readonly onChangeGranularity: (g: Granularity) => void;
   readonly showPbMarkers: boolean;
   readonly onTogglePbMarkers: () => void;
+  readonly showPbChokeMarkers: boolean;
+  readonly onTogglePbChokeMarkers: () => void;
 }
 
 const RECENT_RUN_PRESETS = [100, 200, 300, 500, 1000] as const;
@@ -62,6 +64,8 @@ export function GlobalFilters({
   onChangeGranularity,
   showPbMarkers,
   onTogglePbMarkers,
+  showPbChokeMarkers,
+  onTogglePbChokeMarkers,
 }: GlobalFiltersProps) {
   const [editingCount, setEditingCount] = useState<string | null>(null);
   const countInput = editingCount ?? (recentRuns === null ? "" : String(recentRuns));
@@ -365,6 +369,18 @@ export function GlobalFilters({
               }`}
             >
               PBマーカー
+            </button>
+
+            <button
+              type="button"
+              onClick={onTogglePbChokeMarkers}
+              className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                showPbChokeMarkers
+                  ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40"
+                  : "bg-slate-900 text-slate-400 ring-1 ring-slate-800 hover:text-slate-200"
+              }`}
+            >
+              PB Choke
             </button>
           </div>
         )}
