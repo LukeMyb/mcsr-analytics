@@ -123,7 +123,6 @@ def test_target_splits_dp_and_whatif(tmp_path: Path) -> None:
         "nether_in",
         "bastion_in",
         "fort_in",
-        "first_rod",
         "blind",
         "sh_in",
         "end_in",
@@ -353,6 +352,208 @@ def test_target_splits_auto_recency_tracks_skill_improvement(tmp_path: Path) -> 
     # Auto recency must track the newer faster skill distribution
     assert res_auto["stage_stats"][0]["median_sec"] < res_unif["stage_stats"][0]["median_sec"]
     assert res_auto["metrics"]["hours_per_pb"] < res_unif["metrics"]["hours_per_pb"]
+
+
+def test_target_splits_1_15_2_profile_and_auto_skip(tmp_path: Path) -> None:
+    db_path = tmp_path / "cache_115.db"
+    init_db(db_path)
+    cat = CategoryConfig(
+        id="rsg-1.15.2",
+        label="RSG(1.15.2)",
+        instance_dir=str(tmp_path),
+        mc_version="1.15.2",
+    )
+
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "INSERT INTO log_files (category_id, filename, mtime, size, parsed_at, file_date, active_sec) "
+            "VALUES ('rsg-1.15.2', '2026-12-28-1.log.gz', 1, 100, '2026-12-28T12:00:00', '2026-12-28', 144000)"
+        )
+        rows = []
+        # 1..15: village-first runs (including long >20min OW and village-only resets)
+        for i in range(1, 16):
+            vil = 60 + (i % 5) * 40
+            neth = vil + 500 + (i % 4) * 240  # up to ~1440s (>20min OW)
+            fort = neth + 150 + (i % 3) * 40
+            trav = fort + 200 + (i % 4) * 45
+            eye = trav + 300 + (i % 3) * 90
+            sh = eye + 320 + (i % 3) * 50
+            end = sh + 90 + (i % 2) * 30
+            clr = end + 150 + (i % 3) * 40
+
+            splits: dict[str, float] = {"found_villager": float(vil)}
+            furthest = "found_villager"
+            dur = float(vil + 120)
+            status = "reset"
+            if i <= 12:
+                splits["nether_in"] = float(neth)
+                furthest = "nether_in"
+                dur = float(neth + 120)
+            if i <= 10:
+                splits["fort_in"] = float(fort)
+                furthest = "fort_in"
+                dur = float(fort + 120)
+            if i <= 8:
+                splits["nether_travel"] = float(trav)
+                furthest = "nether_travel"
+                dur = float(trav + 200)
+            if i <= 6:
+                splits["crafted_ender_eye"] = float(eye)
+                furthest = "crafted_ender_eye"
+                dur = float(eye + 200)
+            if i <= 5:
+                splits["sh_in"] = float(sh)
+                splits["end_in"] = float(end)
+                furthest = "end_in"
+                dur = float(end + 100)
+            if i <= 4:
+                splits["clear"] = float(clr)
+                furthest = "clear"
+                status = "clear"
+                dur = float(clr)
+
+            rows.append(
+                (
+                    "rsg-1.15.2",
+                    i,
+                    f"Random Speedrun #{i}",
+                    "2026-12-28 12:00",
+                    "2026-12-28",
+                    1_798_000_000_000 + i * 1000,
+                    dur,
+                    json.dumps(splits),
+                    furthest,
+                    status,
+                    "CLEAR" if status == "clear" else "Reset",
+                    None,
+                    0,
+                    8 if i <= 8 else 0,
+                    1 if i == 1 else 0,
+                    "record_json",
+                )
+            )
+
+        # #16: nether-first clear (found_villager AFTER nether_in)
+        rows.append(
+            (
+                "rsg-1.15.2",
+                16,
+                "Random Speedrun #16",
+                "2026-12-28 13:00",
+                "2026-12-28",
+                1_798_000_016_000,
+                3200.0,
+                json.dumps(
+                    {
+                        "nether_in": 200.0,
+                        "fort_in": 270.0,
+                        "nether_travel": 460.0,
+                        "found_villager": 1200.0,
+                        "crafted_ender_eye": 2200.0,
+                        "sh_in": 2700.0,
+                        "end_in": 2850.0,
+                        "clear": 3200.0,
+                    }
+                ),
+                "clear",
+                "clear",
+                "CLEAR",
+                None,
+                0,
+                8,
+                0,
+                "record_json",
+            )
+        )
+        conn.executemany(
+            "INSERT INTO category_runs "
+            "(category_id, world_num, world_name, date, date_only, epoch_ms, duration_sec, "
+            "splits_json, furthest, status, outcome_short, death_msg, deaths, rods_collected, is_pb, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+
+        res = calculate_target_splits(conn, cat, mode="best-real")
+
+    assert res["feasible"] is True
+    assert [s["key"] for s in res["splits"]] == [
+        "found_villager",
+        "nether_in",
+        "fort_in",
+        "nether_travel",
+        "crafted_ender_eye",
+        "sh_in",
+        "end_in",
+        "clear",
+    ]
+    assert res["data_summary"]["entry_stage"] == "found_villager"
+    times = [s["target_sec"] for s in res["splits"]]
+    assert times == sorted(times)
+    assert times[-1] == res["target_sec"]
+
+    # Sparse pre-1.16 data without found_villager / crafted_ender_eye falls back cleanly
+    db_sparse = tmp_path / "cache_115_sparse.db"
+    init_db(db_sparse)
+    with get_connection(db_sparse) as conn:
+        conn.execute(
+            "INSERT INTO log_files (category_id, filename, mtime, size, parsed_at, file_date, active_sec) "
+            "VALUES ('rsg-1.15.2', '2026-12-28-1.log.gz', 1, 100, '2026-12-28T12:00:00', '2026-12-28', 72000)"
+        )
+        sparse_rows = []
+        for i in range(1, 7):
+            n = 600 + (i % 3) * 60
+            f = n + 180 + ((i + 1) % 3) * 30
+            sh = f + 720 + ((i + 2) % 3) * 60
+            end = sh + 120 + (i % 2) * 30
+            clr = end + 180 + ((i + 1) % 2) * 40
+            sp = {
+                "nether_in": float(n),
+                "fort_in": float(f),
+                "sh_in": float(sh),
+                "end_in": float(end),
+                "clear": float(clr),
+            }
+            sparse_rows.append(
+                (
+                    "rsg-1.15.2",
+                    i,
+                    f"Random Speedrun #{i}",
+                    "2026-12-28 12:00",
+                    "2026-12-28",
+                    1_798_000_000_000 + i * 1000,
+                    sp["clear"],
+                    json.dumps(sp),
+                    "clear",
+                    "clear",
+                    "CLEAR",
+                    None,
+                    0,
+                    8,
+                    1 if i == 1 else 0,
+                    "log_fallback",
+                )
+            )
+        conn.executemany(
+            "INSERT INTO category_runs "
+            "(category_id, world_num, world_name, date, date_only, epoch_ms, duration_sec, "
+            "splits_json, furthest, status, outcome_short, death_msg, deaths, rods_collected, is_pb, source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            sparse_rows,
+        )
+        conn.commit()
+        res_sparse = calculate_target_splits(conn, cat, mode="best-real")
+
+    assert res_sparse["feasible"] is True
+    assert [s["key"] for s in res_sparse["splits"]] == [
+        "nether_in",
+        "fort_in",
+        "sh_in",
+        "end_in",
+        "clear",
+    ]
+    assert res_sparse["data_summary"]["entry_stage"] == "nether_in"
+
 
 
 

@@ -5,15 +5,16 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
 
 from mcsr_analytics.config import CategoryConfig
 from mcsr_analytics.parsers.common import (
     STAGE_META,
-    STAGE_ORDER,
     compute_furthest,
     diff_sec,
+    get_stage_order,
     shorten_death_cause,
 )
 from mcsr_analytics.parsers.logs import _sort_key_filename
@@ -282,8 +283,27 @@ def _is_record_owned_by_category(
     return best_cat_id == target.id
 
 
-def _record_row_to_run(rec: dict[str, Any], source: str) -> dict[str, Any]:
+def _normalize_splits_for_stages(
+    splits: dict[str, Any], stage_order: Sequence[str]
+) -> dict[str, float]:
+    """Filter and normalize split keys to the active category's stage profile."""
+    valid_keys = set(stage_order[1:])
+    raw = dict(splits)
+    # Backward compatibility for cached pre-1.16 records stored before nether_travel split
+    if "nether_travel" in valid_keys and "nether_travel" not in raw and "blind" in raw:
+        raw["nether_travel"] = raw["blind"]
+    return {
+        k: round(float(v), 2)
+        for k, v in raw.items()
+        if k in valid_keys and v is not None
+    }
+
+
+def _record_row_to_run(
+    rec: dict[str, Any], source: str, stage_order: Sequence[str]
+) -> dict[str, Any]:
     is_completed = bool(rec["is_completed"])
+    splits = _normalize_splits_for_stages(rec["splits"], stage_order)
     return {
         "world_num": int(rec["world_num"]),
         "world_name": str(rec["world_name"]),
@@ -291,8 +311,8 @@ def _record_row_to_run(rec: dict[str, Any], source: str) -> dict[str, Any]:
         "date_only": str(rec["date_only"]),
         "epoch_ms": int(rec["date_ms"] or 0),
         "duration_sec": float(rec["duration_sec"]),
-        "splits": dict(rec["splits"]),
-        "furthest": str(rec["furthest"]),
+        "splits": splits,
+        "furthest": compute_furthest(splits, stage_order),
         "status": "clear" if is_completed else "reset",
         "outcome_short": "CLEAR" if is_completed else "Reset",
         "death_msg": None,
@@ -310,6 +330,9 @@ def rebuild_category_runs(
 ) -> dict[str, Any]:
     """Recompute materialized category_runs from global_records, saves, and log_runs."""
     cat_id = category.id
+    stage_order = get_stage_order(category.mc_version)
+    valid_split_keys = set(stage_order[1:])
+    first_split_key = stage_order[1]
     # 0. Sync live saves first so save_runs evidence is fresh for ownership arbitration
     save_runs, max_save_w = sync_category_saves(conn, category)
     atum_attempts = read_atum_attempts(category)
@@ -374,7 +397,7 @@ def rebuild_category_runs(
         ):
             continue
 
-        candidate = _record_row_to_run(rec, "record_json")
+        candidate = _record_row_to_run(rec, "record_json", stage_order)
         existing = runs_by_w.get(wnum)
         if (
             existing is None
@@ -388,25 +411,26 @@ def rebuild_category_runs(
 
     # 2. Overlay live + archived saves/<world_prefix> #N/ (persisted in save_runs)
     for wnum, srec in save_runs.items():
-        candidate = _record_row_to_run(srec, "save")
+        candidate = _record_row_to_run(srec, "save", stage_order)
         existing = runs_by_w.get(wnum)
         if existing is None or existing["status"] != "clear" or candidate["status"] == "clear":
             runs_by_w[wnum] = candidate
 
     # 3. Merge log_runs (death causes, missing splits, and log-only fallback runs)
-    max_fallback_dur = 3600.0 if category.keep_overworld_runs else 4200.0
+    max_fallback_dur = 3600.0 if category.keep_overworld_runs else 5400.0
     for wnum, lr in log_runs.items():
+        lr_splits = _normalize_splits_for_stages(lr["splits"], stage_order)
         if wnum in runs_by_w:
             run = runs_by_w[wnum]
-            for sk, sval in lr["splits"].items():
-                if sk not in run["splits"] and 0 <= sval <= max(run["duration_sec"], sval):
+            for sk, sval in lr_splits.items():
+                if sk in valid_split_keys and sk not in run["splits"] and 0 <= sval <= max(run["duration_sec"], sval):
                     if sk == "clear":
                         run["status"] = "clear"
                         run["outcome_short"] = "CLEAR"
                     run["splits"][sk] = round(float(sval), 2)
                     if sval > run["duration_sec"]:
                         run["duration_sec"] = round(float(sval), 2)
-            run["furthest"] = compute_furthest(run["splits"])
+            run["furthest"] = compute_furthest(run["splits"], stage_order)
             if run["status"] != "clear" and lr.get("last_death_msg"):
                 run["death_msg"] = lr["last_death_msg"]
                 rel = lr.get("last_death_rel")
@@ -416,22 +440,23 @@ def rebuild_category_runs(
         else:
             if (
                 not category.keep_overworld_runs
-                and "nether_in" not in lr["splits"]
-                and "clear" not in lr["splits"]
+                and "nether_in" not in lr_splits
+                and first_split_key not in lr_splits
+                and "clear" not in lr_splits
             ):
                 continue
             dur = float(diff_sec(lr["join_ts"], lr["last_ts"]))
-            max_sp = max((float(v) for v in lr["splits"].values()), default=0.0)
+            max_sp = max((float(v) for v in lr_splits.values()), default=0.0)
             dur = max(dur, max_sp)
             if dur > max_fallback_dur:
                 dur = max_sp + 30.0
-            if category.keep_overworld_runs and dur < 5.0 and not lr["splits"]:
+            if category.keep_overworld_runs and dur < 5.0 and not lr_splits:
                 continue
-            is_cl = "clear" in lr["splits"]
+            is_cl = "clear" in lr_splits
             if is_cl:
-                dur = float(lr["splits"]["clear"])
-            splits_clean = {k: round(float(v), 2) for k, v in lr["splits"].items() if float(v) <= dur}
-            furthest = compute_furthest(splits_clean)
+                dur = float(lr_splits["clear"])
+            splits_clean = {k: round(float(v), 2) for k, v in lr_splits.items() if float(v) <= dur}
+            furthest = compute_furthest(splits_clean, stage_order)
             death_msg = lr.get("last_death_msg")
             status = "clear" if is_cl else ("death" if death_msg else "reset")
             outcome = (
@@ -522,7 +547,7 @@ def rebuild_category_runs(
 
     stage_counts = {
         stage: sum(1 for r in runs_sorted if stage in r["splits"])
-        for stage in STAGE_ORDER[1:]
+        for stage in stage_order[1:]
     }
 
     return {
@@ -579,7 +604,8 @@ def get_runs_report(
     ).fetchone()
     total_worlds = int(sync_row["total_worlds"]) if sync_row else 0
 
-    stage_rank = {st: idx for idx, st in enumerate(STAGE_ORDER)}
+    stage_order = get_stage_order(category.mc_version)
+    stage_rank = {st: idx for idx, st in enumerate(stage_order)}
     min_rank = stage_rank.get(min_stage, 0) if min_stage else 0
 
     chokes_by_world, choke_thresholds = detect_pb_chokes(conn, cat_id)
@@ -587,7 +613,10 @@ def get_runs_report(
     all_runs: list[dict[str, Any]] = []
     for r in rows:
         wnum = int(r["world_num"])
-        splits = json.loads(str(r["splits_json"]))
+        splits = _normalize_splits_for_stages(
+            json.loads(str(r["splits_json"])), stage_order
+        )
+        furthest = compute_furthest(splits, stage_order)
         choke = chokes_by_world.get(wnum)
         run_obj = {
             "world_num": wnum,
@@ -597,7 +626,7 @@ def get_runs_report(
             "epoch_ms": int(r["epoch_ms"]),
             "duration_sec": float(r["duration_sec"]),
             "splits": splits,
-            "furthest": str(r["furthest"]),
+            "furthest": furthest,
             "status": str(r["status"]),
             "outcome_short": str(r["outcome_short"]),
             "death_msg": r["death_msg"],
@@ -636,9 +665,10 @@ def get_runs_report(
             "pct_of_nether": None,
         }
     ]
-    for st in STAGE_ORDER[1:]:
+    for st in stage_order[1:]:
         cnt = sum(1 for r in all_runs if st in r["splits"])
         meta = STAGE_META[st]
+        show_nether_pct = st != "found_villager"
         reach_stats.append(
             {
                 "key": st,
@@ -647,7 +677,11 @@ def get_runs_report(
                 "color": meta["color"],
                 "count": cnt,
                 "pct_of_worlds": round((cnt / total_worlds * 100.0), 4) if total_worlds else 0.0,
-                "pct_of_nether": round((cnt / nether_total * 100.0), 2) if nether_total else 0.0,
+                "pct_of_nether": (
+                    round((cnt / nether_total * 100.0), 2)
+                    if (show_nether_pct and nether_total)
+                    else None
+                ),
             }
         )
 
@@ -668,7 +702,7 @@ def get_runs_report(
         "filtered_runs": len(filtered_runs),
         "last_synced_at": str(sync_row["last_synced_at"]) if sync_row and sync_row["last_synced_at"] else None,
         "stages": [
-            {"key": st, **STAGE_META[st]} for st in STAGE_ORDER
+            {"key": st, **STAGE_META[st]} for st in stage_order
         ],
         "reach_stats": reach_stats,
         "pbs": pbs,

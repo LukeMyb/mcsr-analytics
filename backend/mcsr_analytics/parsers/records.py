@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from mcsr_analytics.config import CategoryConfig
-from mcsr_analytics.parsers.common import compute_furthest
+from mcsr_analytics.parsers.common import compute_furthest, get_split_keys, get_stage_order
 
 RE_GENERIC_WORLD = re.compile(r"^(.+?) #(\d+)$")
+RECORDS_PARSER_VERSION = "2"
 
 
 def parse_record_json_raw(d: dict[str, Any]) -> dict[str, Any] | None:
@@ -62,6 +63,10 @@ def parse_record_json_raw(d: dict[str, Any]) -> dict[str, Any] | None:
 
     splits_ms: dict[str, int] = {}
 
+    villager_ms = pick_min(tl_ms.get("found_villager"))
+    if villager_ms is not None:
+        splits_ms["found_villager"] = villager_ms
+
     nether_ms = pick_min(
         tl_ms.get("enter_nether"), adv_igt("minecraft:story/enter_the_nether")
     )
@@ -80,13 +85,22 @@ def parse_record_json_raw(d: dict[str, Any]) -> dict[str, Any] | None:
     if fort_ms is not None:
         splits_ms["fort_in"] = fort_ms
 
-    rod_ms = pick_min(adv_igt("minecraft:nether/obtain_blaze_rod"))
-    if rod_ms is not None:
-        splits_ms["first_rod"] = rod_ms
-
     blind_ms = pick_min(tl_ms.get("nether_travel_blind"), tl_ms.get("nether_travel"))
     if blind_ms is not None:
         splits_ms["blind"] = blind_ms
+
+    nether_travel_ms = pick_min(
+        tl_ms.get("nether_travel"), tl_ms.get("nether_travel_home")
+    )
+    if nether_travel_ms is not None:
+        splits_ms["nether_travel"] = nether_travel_ms
+
+    crafted_eye_ms = pick_min(
+        tl_ms.get("crafted_ender_eye"),
+        adv_igt("minecraft:recipes/decorations/ender_chest"),
+    )
+    if crafted_eye_ms is not None:
+        splits_ms["crafted_ender_eye"] = crafted_eye_ms
 
     sh_ms = pick_min(
         tl_ms.get("enter_stronghold"), adv_igt("minecraft:story/follow_ender_eye")
@@ -115,8 +129,9 @@ def parse_record_json_raw(d: dict[str, Any]) -> dict[str, Any] | None:
         custom = st.get("minecraft:custom") or {}
         deaths = max(deaths, int(custom.get("minecraft:deaths", 0) or 0))
 
+    mc_version = str(d.get("mc_version") or "")
     splits_sec = {k: round(v / 1000.0, 2) for k, v in splits_ms.items()}
-    furthest = compute_furthest(splits_sec)
+    furthest = compute_furthest(splits_sec, get_stage_order(mc_version))
 
     dt_str = (
         datetime.fromtimestamp(date_ms / 1000.0).strftime("%Y-%m-%d %H:%M")
@@ -129,7 +144,7 @@ def parse_record_json_raw(d: dict[str, Any]) -> dict[str, Any] | None:
         "world_name": wn,
         "world_prefix": world_prefix,
         "world_num": wnum,
-        "mc_version": str(d.get("mc_version") or ""),
+        "mc_version": mc_version,
         "is_hardcore": 1 if d.get("is_hardcore") else 0,
         "run_type": str(d.get("run_type") or ""),
         "date_ms": date_ms,
@@ -167,6 +182,12 @@ def sync_global_records(
             "error_files": 0,
         }
 
+    ver_row = conn.execute(
+        "SELECT value FROM schema_meta WHERE key = 'records_parser_version'"
+    ).fetchone()
+    stored_ver = str(ver_row["value"]) if ver_row else None
+    effective_full_rescan = full_rescan or (stored_ver != RECORDS_PARSER_VERSION)
+
     cached_rows = conn.execute(
         "SELECT filename, mtime, size, on_disk FROM global_records"
     ).fetchall()
@@ -197,7 +218,7 @@ def sync_global_records(
             sig = (int(st.st_mtime), st.st_size)
             cached_entry = cached_sig.get(entry.name)
             if (
-                not full_rescan
+                not effective_full_rescan
                 and cached_entry is not None
                 and cached_entry[0] == sig[0]
                 and cached_entry[1] == sig[1]
@@ -308,6 +329,12 @@ def sync_global_records(
             to_upsert,
         )
 
+    conn.execute(
+        "INSERT INTO schema_meta (key, value) VALUES ('records_parser_version', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (RECORDS_PARSER_VERSION,),
+    )
+
     counts = conn.execute(
         "SELECT COUNT(*) AS total, SUM(CASE WHEN on_disk = 0 THEN 1 ELSE 0 END) AS archived "
         "FROM global_records"
@@ -344,7 +371,13 @@ def matches_category_record_filters(
 
     splits = rec.get("splits") or {}
     is_completed = bool(rec.get("is_completed"))
-    return bool(category.keep_overworld_runs or "nether_in" in splits or is_completed)
+    first_split = get_split_keys(category.mc_version)[0]
+    return bool(
+        category.keep_overworld_runs
+        or "nether_in" in splits
+        or first_split in splits
+        or is_completed
+    )
 
 
 def scan_live_saves(category: CategoryConfig) -> tuple[dict[int, dict[str, Any]], int]:
@@ -418,10 +451,10 @@ def scan_live_saves(category: CategoryConfig) -> tuple[dict[int, dict[str, Any]]
                         ):
                             parsed["splits"]["fort_in"] = round(igt / 1000.0, 2)
                         elif (
-                            aid == "minecraft:nether/obtain_blaze_rod"
-                            and "first_rod" not in parsed["splits"]
+                            aid == "minecraft:recipes/decorations/ender_chest"
+                            and "crafted_ender_eye" not in parsed["splits"]
                         ):
-                            parsed["splits"]["first_rod"] = round(igt / 1000.0, 2)
+                            parsed["splits"]["crafted_ender_eye"] = round(igt / 1000.0, 2)
                         elif (
                             aid == "minecraft:story/follow_ender_eye"
                             and "sh_in" not in parsed["splits"]
@@ -437,7 +470,9 @@ def scan_live_saves(category: CategoryConfig) -> tuple[dict[int, dict[str, Any]]
             except (OSError, ValueError):
                 pass
 
-        parsed["furthest"] = compute_furthest(parsed["splits"])
+        parsed["furthest"] = compute_furthest(
+            parsed["splits"], get_stage_order(category.mc_version)
+        )
         if not matches_category_record_filters(parsed, category):
             continue
 
@@ -508,7 +543,9 @@ def sync_category_saves(
                 incoming = {
                     **incoming,
                     "splits": merged_splits,
-                    "furthest": compute_furthest(merged_splits),
+                    "furthest": compute_furthest(
+                        merged_splits, get_stage_order(category.mc_version)
+                    ),
                 }
             archived[wnum] = incoming
             to_upsert.append(

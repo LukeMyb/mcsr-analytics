@@ -771,3 +771,110 @@ def test_cross_category_exclusive_ownership_prevents_contamination(
         (3793, "reset", "record_json"),
         (8604, "clear", "record_json"),
     ]
+
+
+def test_1_15_2_profile_stages_and_village_runs(tmp_path: Path) -> None:
+    inst = tmp_path / "instances" / "rsg2" / ".minecraft"
+    records_dir = tmp_path / "records"
+    (inst / "logs").mkdir(parents=True)
+    records_dir.mkdir(parents=True)
+
+    with gzip.open(inst / "logs" / "2026-12-28-1.log.gz", "wt", encoding="utf-8") as f:
+        f.write(
+            '[10:00:00] [Render thread/INFO]: Creating "Random Speedrun #10"\n'
+            "[10:00:02] [Server thread #10/INFO]: TestPlayer joined the game\n"
+            '[10:10:00] [Render thread/INFO]: Creating "Random Speedrun #11"\n'
+            "[10:10:02] [Server thread #11/INFO]: TestPlayer joined the game\n"
+        )
+
+    # #10: Village-only reset (never reached nether) -> kept in 1.15.2 Run Reach
+    (records_dir / "w10.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #10",
+            date_iso="2026-12-28",
+            mc_version="1.15.2",
+            is_completed=False,
+            final_igt_ms=420_000,
+            timelines=[{"name": "found_villager", "igt": 90_000}],
+        ),
+        encoding="utf-8",
+    )
+    # #11: Full 1.15.2 clear with found_villager, nether_travel_home, crafted_ender_eye
+    (records_dir / "w11.json").write_text(
+        _make_record_json(
+            world_name="Random Speedrun #11",
+            date_iso="2026-12-28",
+            mc_version="1.15.2",
+            is_completed=True,
+            final_igt_ms=1_962_000,
+            timelines=[
+                {"name": "found_villager", "igt": 65_000},
+                {"name": "enter_nether", "igt": 716_000},
+                {"name": "enter_fortress", "igt": 747_000},
+                {"name": "nether_travel", "igt": 926_000},
+                {"name": "nether_travel_home", "igt": 926_000},
+                {"name": "crafted_ender_eye", "igt": 1_451_000},
+                {"name": "enter_stronghold", "igt": 1_788_000},
+                {"name": "enter_end", "igt": 1_866_000},
+            ],
+        ),
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "data" / "cache.db"
+    cat = CategoryConfig(
+        id="rsg-1.15.2",
+        label="RSG(1.15.2)",
+        instance_dir=str(inst),
+        mc_version="1.15.2",
+        world_prefix="Random Speedrun",
+        uses_seedqueue=True,
+        records_filter_mode="log_matched",
+        keep_overworld_runs=False,
+    )
+    cfg = McsrConfig(
+        app=AppSettings(
+            player_name="TestPlayer",
+            global_records_dir=str(records_dir),
+            db_path=str(db_path),
+        ),
+        categories=[cat],
+    )
+    sync_categories(cfg)
+
+    with get_connection(db_path) as conn:
+        rep = get_runs_report(conn, cat)
+
+    stage_keys = [s["key"] for s in rep["stages"]]
+    assert stage_keys == [
+        "overworld",
+        "found_villager",
+        "nether_in",
+        "fort_in",
+        "nether_travel",
+        "crafted_ender_eye",
+        "sh_in",
+        "end_in",
+        "clear",
+    ]
+    assert "bastion_in" not in stage_keys
+    assert "first_rod" not in stage_keys
+
+    assert [r["world_num"] for r in rep["runs"]] == [10, 11]
+    r10 = rep["runs"][0]
+    r11 = rep["runs"][1]
+    assert r10["furthest"] == "found_villager"
+    assert set(r11["splits"].keys()) == {
+        "found_villager",
+        "nether_in",
+        "fort_in",
+        "nether_travel",
+        "crafted_ender_eye",
+        "sh_in",
+        "end_in",
+        "clear",
+    }
+    vill_stat = next(s for s in rep["reach_stats"] if s["key"] == "found_villager")
+    assert vill_stat["count"] == 2
+    assert vill_stat["pct_of_nether"] is None
+

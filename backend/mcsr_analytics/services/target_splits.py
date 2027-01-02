@@ -13,23 +13,22 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from mcsr_analytics.config import CategoryConfig
-from mcsr_analytics.parsers.common import STAGE_META, fmt_mmss
+from mcsr_analytics.parsers.common import (
+    STAGE_META,
+    STAGE_ORDER_1_16,
+    fmt_mmss,
+    get_split_keys,
+    is_pre_1_16,
+)
 
 PolicyMode = Literal["best-real", "sweet-98", "sweet-95", "bellman-opt"]
 
-# Auto-detectable SpeedRunIGT split chain (skips undetectable manual sub-splits)
-CORE_SPLIT_CHAIN: tuple[str, ...] = (
-    "nether_in",
-    "bastion_in",
-    "fort_in",
-    "first_rod",
-    "blind",
-    "sh_in",
-    "end_in",
-    "clear",
-)
+# Default 1.16+ auto-detectable SpeedRunIGT split chain
+CORE_SPLIT_CHAIN: tuple[str, ...] = STAGE_ORDER_1_16[1:]
 
-OPTIONAL_INTERMEDIATE_STAGES = frozenset({"first_rod", "blind"})
+OPTIONAL_INTERMEDIATE_STAGES = frozenset(
+    {"bastion_in", "blind", "nether_travel", "crafted_ender_eye"}
+)
 
 
 @dataclass
@@ -300,6 +299,8 @@ def _compute_stage_fail_time(
     *,
     latest_idx: int | None = None,
     half_life: float = float("inf"),
+    max_extra_sec: int = 1800,
+    max_clip_sec: int = 600,
 ) -> int:
     """Empirical median extra seconds spent after from_key before failing to reach to_key."""
     fail_idxs: list[int] = []
@@ -308,7 +309,7 @@ def _compute_stage_fail_time(
         sp = r["splits"]
         if from_key in sp and to_key not in sp:
             extra = round(float(r["duration_sec"]) - float(sp[from_key]))
-            if 1 <= extra <= 1800:
+            if 1 <= extra <= max_extra_sec:
                 fail_idxs.append(i)
                 extras.append(float(extra))
     if not extras:
@@ -320,7 +321,7 @@ def _compute_stage_fail_time(
         med = _weighted_percentile(extras, f_ws, 50.0)
     else:
         med = statistics.median(extras)
-    return max(5, min(600, round(med)))
+    return max(5, min(max_clip_sec, round(med)))
 
 
 def _normalize_ow_weights(
@@ -583,17 +584,29 @@ def calculate_target_splits(
         (cat_id,),
     ).fetchall()
 
-    all_runs = [
-        {
-            "world_num": int(r["world_num"]),
-            "date_only": str(r["date_only"] or ""),
-            "duration_sec": float(r["duration_sec"]),
-            "splits": json.loads(str(r["splits_json"])),
-            "status": str(r["status"]),
-            "is_pb": bool(r["is_pb"]),
-        }
-        for r in all_run_rows
-    ]
+    pre_1_16 = is_pre_1_16(category.mc_version)
+    max_seg_sec = 3600 if pre_1_16 else 2400
+    max_post_sec = 5400.0 if pre_1_16 else 2400.0
+    max_fail_extra = 3600 if pre_1_16 else 1800
+    max_fail_clip = 1200 if pre_1_16 else 600
+
+    base_chain = list(get_split_keys(category.mc_version))
+
+    all_runs: list[dict[str, Any]] = []
+    for r in all_run_rows:
+        sp = json.loads(str(r["splits_json"]))
+        if pre_1_16 and "nether_travel" not in sp and "blind" in sp:
+            sp["nether_travel"] = sp["blind"]
+        all_runs.append(
+            {
+                "world_num": int(r["world_num"]),
+                "date_only": str(r["date_only"] or ""),
+                "duration_sec": float(r["duration_sec"]),
+                "splits": sp,
+                "status": str(r["status"]),
+                "is_pb": bool(r["is_pb"]),
+            }
+        )
 
     clear_durs = [round(r["duration_sec"]) for r in all_runs if r["status"] == "clear"]
     pb_rows = conn.execute(
@@ -633,14 +646,49 @@ def calculate_target_splits(
         ]
         if recent_runs is not None and recent_runs > 0 and len(filtered_runs) > recent_runs:
             filtered_runs = filtered_runs[-recent_runs:]
+
     nether_runs = [r for r in filtered_runs if "nether_in" in r["splits"]]
 
-    if len(nether_runs) < 3:
+    # Resolve entry stage (for pre-1.16, prefer found_villager if enough village->nether samples exist)
+    entry_key = base_chain[0]
+    if entry_key == "found_villager":
+        village_entry_runs = [
+            r
+            for r in filtered_runs
+            if "found_villager" in r["splits"]
+            and (
+                "nether_in" not in r["splits"]
+                or float(r["splits"]["found_villager"]) < float(r["splits"]["nether_in"])
+            )
+        ]
+        v_to_n_cnt = len(
+            _extract_segment_durations(
+                filtered_runs, "found_villager", "nether_in", max_sec=max_seg_sec
+            )
+        )
+        v_to_n_all = len(
+            _extract_segment_durations(
+                all_runs, "found_villager", "nether_in", max_sec=max_seg_sec
+            )
+        )
+        if len(village_entry_runs) >= 3 and max(v_to_n_cnt, v_to_n_all) >= 3:
+            entry_runs = village_entry_runs
+        else:
+            warnings.append(
+                f"「{STAGE_META['found_villager']['label']}」は村先行サンプル不足（村→ネザー:{max(v_to_n_cnt, v_to_n_all)}件）のため自動スキップしました。"
+            )
+            base_chain = base_chain[1:]
+            entry_key = base_chain[0]
+            entry_runs = nether_runs
+    else:
+        entry_runs = nether_runs
+
+    if len(entry_runs) < 3 or len(nether_runs) < 3:
         return {
             "category_id": cat_id,
             "category_label": category.label,
             "feasible": False,
-            "error": f"対象期間のネザー到達ランが不足しています（{len(nether_runs)}本）。期間を広げるか同期を実行してください。",
+            "error": f"対象期間の到達ランが不足しています（ネザー:{len(nether_runs)}本）。期間を広げるか同期を実行してください。",
             "warnings": warnings,
             "current_pb_sec": current_pb,
             "target_sec": target_sec,
@@ -649,19 +697,21 @@ def calculate_target_splits(
             "stage_stats": [],
         }
 
-    latest_run_idx = len(nether_runs) - 1
+    latest_run_idx = len(entry_runs) - 1
 
     # 2. OW distribution & automatic recency half-life selection (Prequential CV + 1-SE)
+    ow_min_sec = 1 if (pre_1_16 or entry_key != "nether_in") else 15
+    ow_max_sec = 3600 if (pre_1_16 or entry_key != "nether_in") else 1200
     ow_idxs: list[int] = []
     ow_vals: list[int] = []
-    for i, r in enumerate(nether_runs):
-        n_sec = float(r["splits"]["nether_in"])
-        if 15 <= n_sec <= 1200:
+    for i, r in enumerate(entry_runs):
+        e_sec = float(r["splits"][entry_key])
+        if ow_min_sec <= e_sec <= ow_max_sec:
             ow_idxs.append(i)
-            ow_vals.append(round(n_sec))
+            ow_vals.append(round(e_sec))
     if not ow_vals:
-        ow_idxs = list(range(len(nether_runs)))
-        ow_vals = [max(30, round(float(r["splits"]["nether_in"]))) for r in nether_runs]
+        ow_idxs = list(range(len(entry_runs)))
+        ow_vals = [max(1, round(float(r["splits"][entry_key]))) for r in entry_runs]
 
     if use_auto_recency:
         base_half_life = _select_recency_half_life([float(v) for v in ow_vals])
@@ -669,7 +719,7 @@ def calculate_target_splits(
             ow_idxs, latest_run_idx, base_half_life, min_neff=50.0
         )
         effective_start_date = _effective_window_start_date(
-            nether_runs, ow_idxs, ow_sample_ws, coverage=0.90
+            entry_runs, ow_idxs, ow_sample_ws, coverage=0.90
         )
     else:
         base_half_life = float("inf")
@@ -681,8 +731,8 @@ def calculate_target_splits(
     ow_dist_weights = _build_dist_weights(ow_vals, ow_sample_ws)
     ow_mean_sec = _weighted_mean([float(v) for v in ow_vals], ow_sample_ws)
 
-    # 3. Log-aligned active play time & Nether generation cost
-    run_dates = [r["date_only"] for r in nether_runs if r["date_only"]]
+    # 3. Log-aligned active play time & entry generation cost
+    run_dates = [r["date_only"] for r in entry_runs if r["date_only"]]
     log_start = None if use_auto_recency else start_date
     log_end = None if use_auto_recency else end_date
     if not use_auto_recency:
@@ -727,14 +777,14 @@ def calculate_target_splits(
         runs_by_date: dict[str, list[tuple[int, float]]] = {}
         dated_run_dates: list[str] = []
         dated_run_indices: list[int] = []
-        for idx, r in enumerate(nether_runs):
+        for idx, r in enumerate(entry_runs):
             d = r["date_only"]
             if d:
                 dated_run_dates.append(d)
                 dated_run_indices.append(idx)
                 if log_min_date <= d <= log_max_date:
                     post_sec = max(
-                        0.0, min(2400.0, r["duration_sec"] - float(r["splits"]["nether_in"]))
+                        0.0, min(max_post_sec, r["duration_sec"] - float(r["splits"][entry_key]))
                     )
                     runs_by_date.setdefault(d, []).append((idx, post_sec))
 
@@ -771,11 +821,11 @@ def calculate_target_splits(
             empirical_nether_cost = max(60.0, ow_mean_sec)
             nph = w_nethers / (w_active_sec / 3600.0)
             warnings.append(
-                "対象期間のログ時間とラン記録の対応が一部不足しているため、ネザー生成コストをOW実測平均から推定しています。"
+                "対象期間のログ時間とラン記録の対応が一部不足しているため、生成コストをOW実測平均から推定しています。"
             )
         else:
             empirical_nether_cost = max(60.0, ow_mean_sec)
-            nph = (len(nether_runs) / (tot_active_sec / 3600.0)) if tot_active_sec > 0 else 0.0
+            nph = (len(entry_runs) / (tot_active_sec / 3600.0)) if tot_active_sec > 0 else 0.0
     else:
         empirical_nether_cost = max(60.0, ow_mean_sec)
         nph = 0.0
@@ -787,12 +837,29 @@ def calculate_target_splits(
     )
 
     # 4. Dynamically prune optional intermediate stages that lack enough samples
-    active_chain: list[str] = ["nether_in"]
-    for st_key in CORE_SPLIT_CHAIN[1:]:
+    #    Use filtered_runs (including nether-first runs in pre-1.16) for segment checks.
+    seg_pool = filtered_runs if entry_key != "nether_in" else nether_runs
+    active_chain: list[str] = [entry_key]
+    rest_chain = base_chain[1:]
+    for r_idx, st_key in enumerate(rest_chain):
         if st_key in OPTIONAL_INTERMEDIATE_STAGES:
             prev_key = active_chain[-1]
-            in_cnt = len(_extract_segment_durations(nether_runs, prev_key, st_key))
-            out_cnt = len(_extract_segment_durations(nether_runs, st_key, "sh_in"))
+            remaining = rest_chain[r_idx + 1 :]
+            next_targets = remaining[:2] if remaining else ["clear"]
+            in_cnt = len(
+                _extract_segment_durations(seg_pool, prev_key, st_key, max_sec=max_seg_sec)
+            )
+            out_cnt = max(
+                (
+                    len(
+                        _extract_segment_durations(
+                            seg_pool, st_key, nk, max_sec=max_seg_sec
+                        )
+                    )
+                    for nk in next_targets
+                ),
+                default=0,
+            )
             if in_cnt < 3 or out_cnt < 3:
                 warnings.append(
                     f"「{STAGE_META[st_key]['label']}」は区間サンプル不足（前:{in_cnt} / 後:{out_cnt}）のため自動スキップしました。"
@@ -806,8 +873,8 @@ def calculate_target_splits(
     stage_stats: list[dict[str, Any]] = [
         {
             "from_key": "overworld",
-            "to_key": "nether_in",
-            "label": "OW → nether in",
+            "to_key": entry_key,
+            "label": f"OW → {STAGE_META[entry_key]['label']}",
             "count": len(ow_vals),
             "n_eff": round(ow_neff, 1),
             "min_sec": min(ow_vals),
@@ -823,11 +890,16 @@ def calculate_target_splits(
     for idx in range(len(active_chain) - 1):
         curr_k = active_chain[idx]
         next_k = active_chain[idx + 1]
+        stage_source = entry_runs if curr_k == "found_villager" else seg_pool
         # Prefer filtered runs; fall back to all_runs if late-game sample count is tiny
-        seg_idxs, dist = _extract_segment_durations_with_indices(nether_runs, curr_k, next_k)
+        seg_idxs, dist = _extract_segment_durations_with_indices(
+            stage_source, curr_k, next_k, max_sec=max_seg_sec
+        )
         used_fallback_all = False
-        if len(dist) < 3 and len(all_runs) > len(nether_runs):
-            all_idxs, all_dist = _extract_segment_durations_with_indices(all_runs, curr_k, next_k)
+        if len(dist) < 3 and len(all_runs) > len(stage_source):
+            all_idxs, all_dist = _extract_segment_durations_with_indices(
+                all_runs, curr_k, next_k, max_sec=max_seg_sec
+            )
             if len(all_dist) > len(dist):
                 seg_idxs, dist = all_idxs, all_dist
                 used_fallback_all = True
@@ -866,7 +938,7 @@ def calculate_target_splits(
                 f"区間「{STAGE_META[curr_k]['label']} → {STAGE_META[next_k]['label']}」はサンプル数が少ないです（N={len(dist)}）。"
             )
 
-        conv_source = all_runs if used_fallback_all else nether_runs
+        conv_source = all_runs if used_fallback_all else stage_source
         src_latest_idx = len(conv_source) - 1
         if use_auto_recency and not used_fallback_all:
             seg_ws, stage_h, stage_neff = _compute_stage_recency_weights(
@@ -894,6 +966,8 @@ def calculate_target_splits(
             next_k,
             latest_idx=src_latest_idx if use_auto_recency and not used_fallback_all else None,
             half_life=stage_h,
+            max_extra_sec=max_fail_extra,
+            max_clip_sec=max_fail_clip,
         )
 
         seg_label = f"{STAGE_META[curr_k]['label']} → {STAGE_META[next_k]['label']}"
@@ -1059,7 +1133,7 @@ def calculate_target_splits(
     )
     export_lines.append(f"clear {fmt_mmss(target_sec)}")
 
-    dates = [r["date_only"] for r in nether_runs if r["date_only"]]
+    dates = [r["date_only"] for r in entry_runs if r["date_only"]]
     return {
         "category_id": cat_id,
         "category_label": category.label,
@@ -1076,6 +1150,9 @@ def calculate_target_splits(
             "log_files_count": log_files_cnt,
             "active_hours": round(tot_active_sec / 3600.0, 2),
             "nether_count": len(nether_runs),
+            "entry_stage": entry_key,
+            "entry_stage_label": STAGE_META[entry_key]["label"],
+            "entry_count": len(entry_runs),
             "nph": round(nph, 2),
             "empirical_nether_cost_sec": round(empirical_nether_cost, 1),
             "used_nether_cost_sec": round(used_nether_cost, 1),
@@ -1133,7 +1210,8 @@ def get_or_calculate_target_splits(
     synced_at = _get_category_synced_at(conn, category.id)
     cache_key = _build_cache_key(
         {
-            "algo_v": 2,
+            "algo_v": 3,
+            "mc_version": category.mc_version,
             "auto_recency": use_auto,
             "target_sec": target_sec,
             "start_date": None if use_auto else start_date,

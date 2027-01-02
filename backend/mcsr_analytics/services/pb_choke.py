@@ -88,6 +88,7 @@ def _is_valid_late_stronghold(splits: dict[str, Any], rods_collected: int) -> bo
         return False
     return (
         "end_in" in splits
+        or "crafted_ender_eye" in splits
         or "first_rod" in splits
         or "fort_in" in splits
         or rods_collected > 0

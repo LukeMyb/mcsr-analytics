@@ -372,6 +372,9 @@ export interface TargetSplitsReport {
     log_files_count: number;
     active_hours: number;
     nether_count: number;
+    entry_stage?: string;
+    entry_stage_label?: string;
+    entry_count?: number;
     nph: number;
     empirical_nether_cost_sec: number;
     used_nether_cost_sec: number;

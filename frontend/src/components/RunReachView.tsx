@@ -49,7 +49,7 @@ const isDetailPageSize = (v: unknown): v is number =>
 const isTablePageSize = (v: unknown): v is number =>
   v === 30 || v === 50 || v === 100;
 const isStageKey = (v: unknown): v is string =>
-  typeof v === "string" && STAGE_ORDER.includes(v as (typeof STAGE_ORDER)[number]);
+  typeof v === "string" && v.length > 0 && v.length <= 32;
 const isPositiveNumber = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v > 0;
 
@@ -57,40 +57,26 @@ function worldSpanStorageKey(catId: string): string {
   return `mcsr-analytics.runReach.worldSpan.${catId}`;
 }
 
-const STAGE_ORDER = [
+const DEFAULT_STAGE_ORDER = [
   "overworld",
   "nether_in",
   "bastion_in",
   "fort_in",
-  "first_rod",
   "blind",
   "sh_in",
   "end_in",
   "clear",
 ] as const;
-
-const SPLIT_KEYS = [
-  "nether_in",
-  "bastion_in",
-  "fort_in",
-  "first_rod",
-  "blind",
-  "sh_in",
-  "end_in",
-  "clear",
-] as const;
-
-const STAGE_RANK: Record<string, number> = Object.fromEntries(
-  STAGE_ORDER.map((k, i) => [k, i])
-);
 
 const DEFAULT_STAGE_COLORS: Record<string, string> = {
   overworld: "#64748B",
+  found_villager: "#84CC16",
   nether_in: "#F87171",
   bastion_in: "#F59E0B",
   fort_in: "#EA580C",
-  first_rod: "#FDE047",
   blind: "#06B6D4",
+  nether_travel: "#06B6D4",
+  crafted_ender_eye: "#2DD4BF",
   sh_in: "#3B82F6",
   end_in: "#A855F7",
   clear: "#10B981",
@@ -125,20 +111,24 @@ interface SplitLine {
   readonly stage: string;
 }
 
-function buildBarSegments(run: RunItem): {
+function buildBarSegments(
+  run: RunItem,
+  splitKeys: readonly string[],
+  stageRank: Record<string, number>
+): {
   segments: BarSegment[];
   splitLines: SplitLine[];
 } {
   const dur = Math.max(0, run.duration_sec);
   const events: Array<{ t: number; st: string }> = [];
-  for (const key of SPLIT_KEYS) {
+  for (const key of splitKeys) {
     const val = run.splits[key];
     if (val !== undefined && val >= 0 && val <= dur) {
       events.push({ t: val, st: key });
     }
   }
   events.sort((a, b) =>
-    a.t !== b.t ? a.t - b.t : (STAGE_RANK[a.st] ?? 99) - (STAGE_RANK[b.st] ?? 99)
+    a.t !== b.t ? a.t - b.t : (stageRank[a.st] ?? 99) - (stageRank[b.st] ?? 99)
   );
 
   const segments: BarSegment[] = [];
@@ -274,10 +264,18 @@ export function RunReachView({
       .then((res) => {
         if (cancelled) return;
         setReport(res);
-        // Fallback from overworld filter if this category does not track overworld runs
-        if (!res.keep_overworld_runs) {
-          setMinStage((prev) => (prev === "overworld" ? "nether_in" : prev));
-        }
+        // Validate minStage against this category's active stage profile
+        const validKeys = res.stages.map((s) => s.key);
+        const defaultFirstStage = validKeys[1] ?? "nether_in";
+        setMinStage((prev) => {
+          if (!res.keep_overworld_runs && prev === "overworld") {
+            return defaultFirstStage;
+          }
+          if (validKeys.length > 0 && !validKeys.includes(prev)) {
+            return defaultFirstStage;
+          }
+          return prev;
+        });
         // Validate stored worldSpan against available options for this category's scale
         const opts = computeSpanOptions(res.total_worlds);
         const savedSpan = readStoredJson<number | null>(
@@ -339,6 +337,23 @@ export function RunReachView({
     });
   }, [category.id, report, subTab, minStage, onlyPbChokes, onExportDataChange]);
 
+  const stageOrder = useMemo<string[]>(() => {
+    if (report?.stages && report.stages.length > 0) {
+      return report.stages.map((s) => s.key);
+    }
+    return [...DEFAULT_STAGE_ORDER];
+  }, [report]);
+
+  const splitKeys = useMemo<string[]>(
+    () => stageOrder.filter((k) => k !== "overworld"),
+    [stageOrder]
+  );
+
+  const stageRank = useMemo<Record<string, number>>(
+    () => Object.fromEntries(stageOrder.map((k, i) => [k, i])),
+    [stageOrder]
+  );
+
   const stageMetaMap = useMemo<Record<string, StageMeta>>(() => {
     const map: Record<string, StageMeta> = {};
     for (const st of report?.stages ?? []) {
@@ -365,13 +380,13 @@ export function RunReachView({
   // Filtered chronological runs
   const filteredRuns = useMemo(() => {
     const all = report?.runs ?? [];
-    const reqRank = STAGE_RANK[minStage] ?? 0;
+    const reqRank = stageRank[minStage] ?? 0;
     const byStage =
       reqRank <= 0
         ? all
-        : all.filter((r) => (STAGE_RANK[r.furthest] ?? 0) >= reqRank);
+        : all.filter((r) => (stageRank[r.furthest] ?? 0) >= reqRank);
     return onlyPbChokes ? byStage.filter((r) => r.is_pb_choke) : byStage;
-  }, [report, minStage, onlyPbChokes]);
+  }, [report, minStage, onlyPbChokes, stageRank]);
 
   const chokeSummary = useMemo(() => {
     const list = report?.pb_chokes ?? [];
@@ -583,12 +598,14 @@ export function RunReachView({
       let activeRuns = filteredRuns;
       const needsClearChoke = onlyPbChokes && runObj && !runObj.is_pb_choke;
       const needsClearStage =
-        runObj && (STAGE_RANK[runObj.furthest] ?? 0) < (STAGE_RANK[minStage] ?? 0);
+        runObj && (stageRank[runObj.furthest] ?? 0) < (stageRank[minStage] ?? 0);
       if (needsClearChoke) {
         setOnlyPbChokes(false);
       }
       if (needsClearStage) {
-        setMinStage("overworld");
+        setMinStage(
+          report?.keep_overworld_runs ? "overworld" : (stageOrder[1] ?? "nether_in")
+        );
       }
       if (needsClearChoke || needsClearStage) {
         activeRuns = report?.runs ?? [];
@@ -621,6 +638,8 @@ export function RunReachView({
       detailPageSize,
       worldSpan,
       worldBounds.minW,
+      stageOrder,
+      stageRank,
     ]
   );
 
@@ -690,17 +709,15 @@ export function RunReachView({
     );
   }
 
-  const stageFilterChoices = [
-    ...(report?.keep_overworld_runs ? [{ key: "overworld", label: "OW+" }] : []),
-    { key: "nether_in", label: "Nether+" },
-    { key: "bastion_in", label: "Bastion+" },
-    { key: "fort_in", label: "Fort+" },
-    { key: "first_rod", label: "Rod+" },
-    { key: "blind", label: "Blind+" },
-    { key: "sh_in", label: "SH+" },
-    { key: "end_in", label: "End+" },
-    { key: "clear", label: "Clear" },
-  ];
+  const stageFilterChoices = stageOrder
+    .filter((k) => k !== "overworld" || Boolean(report?.keep_overworld_runs))
+    .map((k) => {
+      const short = getStageShort(k);
+      return {
+        key: k,
+        label: k === "clear" ? "Clear" : `${short}+`,
+      };
+    });
 
   // Minimap viewport highlight ratio
   const minimapHighlight = (() => {
@@ -741,7 +758,13 @@ export function RunReachView({
           </span>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-9">
+        <div
+          className={`grid grid-cols-3 gap-2 sm:grid-cols-4 ${
+            (report?.reach_stats.length ?? 0) <= 8
+              ? "lg:grid-cols-8"
+              : "lg:grid-cols-9"
+          }`}
+        >
           {(report?.reach_stats ?? []).map((st) => {
             const isFilterable = st.key !== "total_worlds";
             const isActive = isFilterable && minStage === st.key;
@@ -1185,7 +1208,11 @@ export function RunReachView({
 
                   {/* Run Stacked Bars */}
                   {pageData.runs.map((run, idx) => {
-                    const { segments, splitLines } = buildBarSegments(run);
+                    const { segments, splitLines } = buildBarSegments(
+                      run,
+                      splitKeys,
+                      stageRank
+                    );
                     const isChokeMarked =
                       showPbChokeMarkers &&
                       Boolean(run.is_pb_choke && run.pb_choke);
@@ -1426,7 +1453,7 @@ export function RunReachView({
 
             {/* Legend */}
             <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-400">
-              {STAGE_ORDER.map((k) => (
+              {stageOrder.map((k) => (
                 <span key={k} className="inline-flex items-center gap-1.5">
                   <span
                     className="h-2.5 w-2.5 rounded-xs"
@@ -1546,14 +1573,14 @@ export function RunReachView({
                   <th className="whitespace-nowrap px-2 py-2 text-right font-medium">IGT</th>
                   <th className="whitespace-nowrap px-2 py-2 font-medium">到達</th>
                   <th className="whitespace-nowrap px-2 py-2 font-medium">結果</th>
-                  <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">Neth</th>
-                  <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">Bast</th>
-                  <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">Fort</th>
-                  <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">1Rod</th>
-                  <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">Blind</th>
-                  <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">SH</th>
-                  <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">End</th>
-                  <th className="whitespace-nowrap px-1.5 py-2 text-right font-medium">Clear</th>
+                  {splitKeys.map((sk) => (
+                    <th
+                      key={sk}
+                      className="whitespace-nowrap px-1.5 py-2 text-right font-medium"
+                    >
+                      {getStageShort(sk)}
+                    </th>
+                  ))}
                   <th data-export-ignore className="whitespace-nowrap px-2 py-2 font-medium">操作</th>
                   <th className="whitespace-nowrap py-2 pl-2 font-medium">備考 / 死因</th>
                 </tr>
@@ -1627,7 +1654,7 @@ export function RunReachView({
                         )}
                       </div>
                     </td>
-                    {SPLIT_KEYS.map((sk) => (
+                    {splitKeys.map((sk) => (
                       <td
                         key={sk}
                         className="whitespace-nowrap px-1.5 py-2 text-right text-slate-300"
@@ -1652,7 +1679,7 @@ export function RunReachView({
                 ))}
                 {pageData.runs.length === 0 && (
                   <tr>
-                    <td colSpan={15} className="py-10 text-center text-slate-500">
+                    <td colSpan={7 + splitKeys.length} className="py-10 text-center text-slate-500">
                       該当するランがありません。
                     </td>
                   </tr>
@@ -1734,9 +1761,9 @@ export function RunReachView({
 
             <div className="my-1.5 border-t border-slate-800 pt-1.5">
               {(() => {
-                const ordered = SPLIT_KEYS.filter(
-                  (k) => hovered.run.splits[k] !== undefined
-                ).sort((a, b) => hovered.run.splits[a] - hovered.run.splits[b]);
+                const ordered = splitKeys
+                  .filter((k) => hovered.run.splits[k] !== undefined)
+                  .sort((a, b) => hovered.run.splits[a] - hovered.run.splits[b]);
                 let prev = 0;
                 const chokeStage = hovered.run.pb_choke?.stage;
                 return ordered.map((k) => {

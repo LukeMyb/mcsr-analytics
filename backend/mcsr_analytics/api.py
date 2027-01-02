@@ -33,7 +33,7 @@ from mcsr_analytics.db import (
     migrate_category_id,
     purge_category_data,
 )
-from mcsr_analytics.parsers.common import STAGE_ORDER
+from mcsr_analytics.parsers.common import get_stage_order
 from mcsr_analytics.services.activity import (
     get_activity_report,
     load_merged_category_pbs,
@@ -438,10 +438,11 @@ def create_app(
             raise HTTPException(
                 status_code=404, detail=f"Category '{category_id}' not found"
             )
-        if min_stage is not None and min_stage not in STAGE_ORDER:
+        stage_order = get_stage_order(cat.mc_version)
+        if min_stage is not None and min_stage not in stage_order:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid min_stage '{min_stage}'. Must be one of: {', '.join(STAGE_ORDER)}",
+                detail=f"Invalid min_stage '{min_stage}'. Must be one of: {', '.join(stage_order)}",
             )
         db_path = Path(cfg.app.db_path)
         init_db(db_path)
